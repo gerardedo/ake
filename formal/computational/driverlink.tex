@@ -1,0 +1,806 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Driver refinement}
+\label{sec:driver}
+
+Driver adds typed framing, retransmission, deadlines, epoch-opening records and
+application-record loss counts around Channel. It derives no independent key
+and accepts no rekey control value without passing it to the Channel
+confirmation procedure. Driver and Link construction reject associated data
+whose framing could not be represented by the underlying Channel, so every
+constructed abstraction can seal within the target platform's SPEC bounds.
+
+\paragraph{Abstraction map and proof sketch for \cref{prop:driver}.}
+Define an abstraction map from a concrete Driver state to the Channel state,
+staged attempt or commitment, retained control bytes, opener, deadlines and
+application counters.
+Concretely, \texttt{ch} maps to active Channel state, the staged initiator
+transition and responder candidates/commitment;
+\texttt{phase}/\texttt{confirmation} to the initiator attempt;
+\texttt{kept}/\texttt{keptLive} to an unauthenticated unmatched inbound
+confirmation; \texttt{replied}/\texttt{lastReply}/\texttt{committed} to the
+last accepted inbound confirmation, reply retransmission time and the flag that
+the responder is committed to an attempt it has not yet followed;
+\texttt{first} and its times to opener retransmission;
+the deadline fields to timer obligations; and the cumulative counters and
+flags to loss-report and terminal state. Speculative derived-ahead keys after
+authentication failure map to unchanged authenticated position plus the
+bounded $\mathsf{RSTATE}$ cache. Restart destroys the old abstraction rather
+than continuing it.
+The map starts from a Channel quiescent at epoch zero: both directions at
+epoch zero, no staged or committed transition in either direction and no
+responder candidate, with any number of epoch-zero records already sealed and
+opened. The map sends the initial Driver state (idle phase, nothing retained,
+no loss report pending, receive epoch zero) over such a Channel to exactly
+that Channel state. A Channel that holds a staged rekey or has left epoch
+zero has no idle preimage: the Driver would hold no attempt for the staged
+transition and would treat its first ordinary open as the start of a later
+epoch. \texttt{NewDriver} refuses every other live Channel, so every
+constructed Driver starts from such a Channel.
+Every public operation refines one of four actions: seal or open a typed record
+through Channel; send or receive a public rekey confirmation; retransmit
+unchanged confirmation, reply or opener bytes; or take an allowed abort or
+rebuild transition. Pre-authentication parser/control errors leave record
+state unchanged and timer paths take only the specified failure transition.
+An authenticated record whose inner type is empty or unknown still consumes
+its position and may follow an epoch, emit the responder's epoch opener and
+report an event; only its application content is dropped.
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}L{.20\linewidth}L{.72\linewidth}@{}}
+\toprule
+Driver operation & Abstract effect \\
+\midrule
+\begin{tabular}[t]{@{}l@{}}\texttt{Seal}\\\texttt{SealNumbered}\end{tabular}
+& one typed Channel seal and, on success, advance \texttt{appSealed}; every
+refusal leaves it unchanged \\
+\texttt{Receive} & parse then invoke the matching Channel open/confirmation;
+plaintext and peer-origin state only after authentication, but replay/too-old
+may resend a retained opener and an unmatched confirmation may be held; an
+opened empty/unknown inner type advances its position, sets \texttt{Opened},
+may promote, emit and report, and returns a nil method error with
+\texttt{Dropped} wrapping \texttt{ErrDriverRecord} \\
+\texttt{StartRekey} & stage the initiator transition and retain its exact
+confirmation bytes and deadlines \\
+\texttt{AddHandshake} & process a queued offer and either add one bounded
+responder candidate, commit/send its reply where the state permits, or install
+none \\
+\texttt{Tick} & run ordered timers, retransmit retained bytes or take the
+specified abort/rebuild \\
+\texttt{Wake} & report the next due time without changing state \\
+accessors & observation only \\
+\texttt{Zero} & destroy every active, staged, retained and candidate value \\
+\bottomrule
+\end{tabular}
+\end{center}
+These SPEC sections 10--12 rows are obligations of the proposition, not an
+assumption that any implementation with the same method names refines them.
+
+\begin{proposition}[Driver refinement]\label{prop:driver}
+If the concrete Driver is constructed over a Channel quiescent at epoch zero
+and realizes this abstraction map, it preserves \cref{thm:channel,thm:rekey}.
+Repetition creates no new authority:
+confirmations are bound to one attempt and repeated records meet replay state.
+The record that opens an epoch carries the peer's cumulative count of
+application records sealed, authenticated under the new epoch's keys. The
+receiver computes the reported loss from that count and its own cumulative
+count of opened records, or reports an anomaly or an unknown loss; neither
+count is an independently trusted transport counter.
+The implementation permits at most $2^{64}-1$ application seals and
+deliveries per direction over one Driver lifetime. At the send limit it
+refuses the next application seal before consuming a sequence number. At
+the receive limit an authenticated application record still takes its replay
+position and may promote an epoch, but delivers no plaintext and leaves the
+count unchanged. The eight-byte report therefore represents the whole-life
+seal count even across rekeys.
+\end{proposition}
+
+This is an implementation-refinement proposition, not a new cryptographic
+reduction. The paragraphs and table before it are its proof sketch: they fix
+the abstraction map its hypothesis names and give each public operation's
+abstract effect. The lossy simulation, model-based procedure tests, fuzz
+targets and race tests exercise the part of the hypothesis that the concrete
+Driver realizes the map, on the executions they reach; they are evidence for
+that part, not for the implication. Eventual completion additionally assumes
+continued timer calls, a supplied matching handshake and eventual delivery of
+the confirmation and reply plus an authenticated new-epoch record in each
+direction before the relevant state is abandoned.
+
+\section{Link safety and adoption consistency}
+\label{sec:link}
+
+Link keeps one current channel toward a peer while it admits bounded attempts,
+candidates and held handshakes. It may run an attempted or candidate channel
+beside the current one, but delivers application data only from the current
+channel. This is primarily a distributed-state protocol. Its cryptographic
+claims reduce to the lower layers; its convergence is not proved here.
+
+\subsection{Link keys and public controls}
+
+For a new-channel Session, Link atomically obtains
+$(T_{full},K_{ref},L)=\mathsf{ConsumeLinkExports}(h)$ and publishes
+$T=T_{full}[0:8]$. This proof-level operation abstracts the implementation's
+internal \texttt{linkConsume} path; it is not a public Go function. An
+internal nonconsuming \texttt{linkTag} call may already have exposed the same
+public prefix, including for a rejected handshake, so the joint EXPAND game
+programs it consistently from that first use. The consuming operation has no
+partial result.
+The responder draws a 16-byte salt $\rho$ and derives
+\[
+ R_0=D(L,
+  \operatorname{AAD}(\mathtt{ake\mbox{-}record\mbox{-}link\mbox{-}salted\mbox{-}root\mbox{-}v1},\rho),32).
+\]
+The refusal code is a 16-byte truncation of HMAC-SHA384 under $K_{ref}$. The
+eight-byte tag is public and stable for the channel across rekeys. Record
+frames authenticate the complete options digest through Driver AAD; the tag
+alone never selects which peer's Link receives a frame.
+The fixed-label refusal code proves only that the holder of this handshake's
+$K_{ref}$ issued it. If the initiator sealed several purpose records under the
+same Session, the code does not identify which record or options digest the
+responder rejected. It is historical, Session-scoped issuance evidence rather
+than a cryptographic statement of the responder's comparison input.
+
+The public tag is a routing hint, not an authenticator. An all-zero tag or one
+equal to a currently held channel, attempt or candidate is refused before the
+consuming reserved-export operation. On the initiating
+\texttt{StartChannel} path the caller retains the unconsumed Session; on the
+responding \texttt{AcceptHandshake} path the one-time prekey was already spent
+and the PendingSession promoted, so refusal destroys the promoted Session and
+reports it consumed. If a retired tag is reused later, equality alone cannot
+deliver application data or authorize a peer-origin state transition: those
+effects still require the lower-layer authentication applicable to that frame
+and state. Public current-tag control frames may nevertheless be retained,
+ignored, or affect scheduling and retransmission before any Channel
+authentication is attempted. Equality can also alias an
+application-visible record position across channel lives or let a stale
+purpose-request tag name a later compatible channel: the authenticated purpose
+binds the tag bytes, not an unencoded lifetime identifier. Equality can
+therefore cause refusal, linkage, an extra failed authentication attempt or
+these cross-life aliases, but it is not a premise of peer origin. The original
+tag root need not remain fresh after a secure rekey, and rollback may preserve
+the deterministic public tag while replacing LinkRoot descendants.
+
+For a separate uniqueness, admission-availability, cross-life position-
+identity or stale-request-guard claim, predeclare a finite set
+$\mathcal T_{tag}$ of honest tag-leaf families. Each family treated as random
+has its own admissible fresh core route and reserved-export bridge. For each
+$g$, its selective game replaces only that tag while every other relevant
+value remains in the auxiliary view. Before execution, fix $a_g$ as a
+deterministic cap on the distinct earlier fixed, nonfresh, programmed or later
+reintroduced values against which it can be compared. Externally retained
+record positions and purpose-request tags count for their corresponding
+claims. Including zero, union-bound the complete selective events:
+\[
+B_{tag\mbox{-}set}\leq
+\sum_{g\in\mathcal T_{tag}}
+ \bigl(\Adv_{\mathsf{RootRoute}}(g)+
+ \varepsilon_{\mathrm{expand}}(g)+\varepsilon_{\mathrm{hash}}(g)+
+ (a_g+1)2^{-64}\bigr).
+\]
+This does not claim simultaneous independence: each collision is bounded in
+its own single-programmed-family game and the complete event probabilities are
+summed. A joint multi-family game may replace the sum only if it supplies that
+joint replacement. There is no $a_g=g-1$ shortcut unless the enumeration
+includes every earlier relevant value and none is fixed outside it. Reusing
+one handshake/export after rollback is deterministic,
+not another draw. A globally forgotten tag cannot reappear. This optional
+uniqueness claim excludes future nonfresh or adversarial tag values chosen
+after observing a challenged prefix; they have no random-draw bound. The
+claim is absent from $B_{\mathrm{link}}$. A deployment requiring deterministic
+cross-life identity instead needs a separately authenticated lifetime
+identifier.
+The implementation refuses zero and already-held relevant tags. Let $\ell_h$
+cap every honest responder salt draw for the selected family across all
+permitted lives, including discarded draws and interrupted admissions.
+Fix the cap before execution and define
+\[
+ \varepsilon_{\mathrm{salt}}(h)=\binom{\ell_h}{2}2^{-128},\qquad
+ \varepsilon_{\mathrm{salt}}=\sum_h\varepsilon_{\mathrm{salt}}(h).
+\]
+For one predeclared handshake family $h$, let $q_{ref}(h)$ be a deterministic
+cap fixed before execution on refusal-code HMAC work and $q_{refguess}(h)$ the
+corresponding cap on guesses against its unexposed 128-bit refusal code. Define
+\[
+B_{refusal}(h)=B_{refusal\mbox{-}bridge}(h)+
+ \varepsilon_{\mathrm{refusal\mbox{-}prf}}(h,q_{ref}(h))+
+ q_{refguess}(h)2^{-128}.
+\]
+An existential claim over a finite predeclared family set sums
+$B_{refusal}(h)$ unless a joint bridge and PRF game is supplied. Let $q_{nonce}$
+be a deterministic cap fixed before execution on independent honest echo,
+probe and attempt nonce draws whose equality affects state, and let
+$q_{nonceguess}$ be the corresponding cap on adversarial guesses of an
+unexposed 128-bit control nonce when replaying its authenticated record does
+not suffice.
+Add $\binom{q_{nonce}}{2}2^{-128}+q_{nonceguess}2^{-128}$. Restored identical RNG
+state is excluded rather than charged as an independent collision.
+The refusal expression is a standalone auxiliary bound for the unsalted
+handshake refusal path under $K_{ref}$. A refusal may authenticate without
+creating a salt-derived Channel, so it is not one of the $(f,v,a)$ salted
+peer-origin targets below.
+
+\subsection{State assumptions}
+
+The Link argument assumes that both endpoints:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item run one Link for the two expected identity keys and check a Session's
+  identities before supplying it;
+\item use matching record options and the common ordering of identity keys;
+\item supply time that never decreases and diverges without bound, schedule a
+  call at or after every finite deadline, and do not duplicate one live Link state;
+\item obtain salts and Link nonces from independent secure randomness; and
+\item satisfy the Channel, rekey and Driver premises.
+\end{enumerate}
+An authenticated peer may deliberately make its own Link unavailable. No
+claim protects an endpoint from a peer that already holds the channel keys.
+
+The concrete Link-state projection groups every security-relevant mutable
+field as follows. The immutable option fields \texttt{opts}, \texttt{drvOpt},
+\texttt{optDigest} and \texttt{lower}, the entropy source, and
+\texttt{maxSkip} and \texttt{window} map to fixed bindings and limits.
+\texttt{closed} and \texttt{ticked} map to terminal and initial-scheduling state;
+\texttt{noUnknownTagProbe} is test-only suppression of one recovery trigger.
+\texttt{current}, including its Driver, tag, digest, retained answer, role and
+times, maps to the active salted channel. \texttt{attempt}, including its tag,
+base, refusal key, optional channel, handshake, nonce and times, maps to the
+one local attempt. \texttt{candidates} maps to bounded responder candidates;
+\texttt{dead}, \texttt{held} and \texttt{admitted} to consumed-digest,
+retryable-pending-session and admission history. The seeking, backoff and
+bring-forward fields---\texttt{seeking}, \texttt{seekProbe},
+\texttt{probeStart}, \texttt{attemptDied}, \texttt{step}, \texttt{curDelay},
+\texttt{nextNeed}, \texttt{wanted}, \texttt{charged},
+\texttt{requestNumber}, \texttt{heldUntil}, \texttt{seekSince},
+\texttt{broughtForward}, \texttt{besideForward} and \texttt{tooFarSince}---map
+to request scheduling. The probe fields---\texttt{probing},
+\texttt{probeNonce}, \texttt{probeUntil}, \texttt{nextProbe},
+\texttt{probeStep}, \texttt{probeFailed}, \texttt{probeAllowed},
+\texttt{probeDeferred}, \texttt{probeGrace} and \texttt{probeBeyond}---map to
+authenticated probing and its bounds. \texttt{rekeyHS} and \texttt{rekeyNext} map
+to delegated rekey retransmission. The confirmation fields---\texttt{confirming},
+\texttt{confirmNonce}, \texttt{confirmUntil}, \texttt{nextConfirm},
+\texttt{confirmGrace}, \texttt{confStep}, \texttt{lastGivenUp} and
+\texttt{confirmData}---map to post-adoption confirmation and failure backoff.
+Finally, \texttt{echoEpoch}, \texttt{echoes}, \texttt{echoesTest},
+\texttt{echoesCarried}, \texttt{echoCredit} and \texttt{hintPending} map to
+the bounded echo budget, peer-progress evidence and deferred probes.
+
+\subsection{Safety invariant by rule group}
+
+The fifteen rules of SPEC section 13 preserve the following invariant
+$\mathsf{LSTATE}$.
+
+\begin{description}[leftmargin=2.3em,style=nextline]
+\item[Seeking, requests and admission (rules 1--6).]
+Rules 1--2 define seeking, rebuild triggers and bounded request/backoff.
+The Link emits request identifiers from $1$ through $2^{64}-1$.
+It may repeat the final request and closes before emitting a request that
+would require another identifier.
+Rules 3--6 admit at most one local attempt and bound candidate, held-handshake
+and remembered-digest tables. Duplicate bytes spend no second one-time
+prekey. A taken handshake is routed only after purpose and options
+authentication. The initiator emits an echo only after the answer opens under
+the attempted salt-derived channel.
+
+\item[Authenticated adoption (rules 7--8).]
+The lower-key endpoint decides: as responder it adopts only after opening the
+initiator's echo under that candidate. An initiator adopts only after opening
+one of the authenticated records rule 8 enumerates under the attempted channel.
+Outside a Channel forgery or nonce guess, the peer held the same keys.
+
+\item[Confirmation and abandonment (rules 9--11).]
+An adopted responder confirms only on authenticated evidence from initiator
+state that adopted. Authentication of that terminal evidence establishes its
+origin and the initiator's prior adoption. The stronger order in which that
+adoption followed the responder's additionally requires authentication and
+freshness of the prerequisite record on which the initiator adopted. On
+failure the implementation attempts one
+authenticated abandoned seal and then destroys the state even if sealing
+fails, for example because the sequence is exhausted. Opening an abandoned
+record proves that the peer gave up that
+channel. Adoption atomically destroys the prior current channel, attempt and
+candidates; candidate application data is never delivered before adoption.
+
+\item[Probe, hint and resource control (rules 12--13).]
+A probe passes only on an authenticated ready for its nonce. An unauthenticated
+hint or too-far-ahead header may alter bounded scheduling, but cannot adopt,
+confirm or directly destroy a channel. Echo budgets and the rule 4 admission
+limit bound echoes and one-time-prekey spending; request charging and backoff
+produce the handshake rates SPEC section 13 measures under ``Limits'', which it
+states are not a proven bound.
+
+\item[Rekey delegation (rule 14).]
+Only the original channel initiator starts rekey. A purpose record binds the
+request to the current channel tag, after which Driver and
+\cref{thm:rekey} govern the transition.
+
+\item[Overdue deadlines (rule 15).]
+\texttt{Receive} first expires attempts, candidates and held handshakes, but
+does not judge confirmation or probe deadlines. The application passes queued
+frames to \texttt{Receive} before \texttt{Tick}; a late authenticated ready
+can therefore confirm first. \texttt{Tick} alone runs timers in the normative
+order and gives a confirmation or probe found more than $T$ overdue one
+further $r$, once. \texttt{Wake} only reports the next due time.
+\end{description}
+
+The invariant follows by induction over rule actions. Admission actions only
+add bounded non-current state. Adoption requires an authenticated Channel
+transition and replaces the current state atomically. Successful confirmation,
+a successful probe and received peer-abandonment records consume authenticated
+records. A local confirmation timeout may destroy the current channel without
+receiving a record, and resource eviction may destroy bounded non-current
+state. Public \texttt{Link.Rebuild} seeks beside a retained current channel;
+the distinct Driver-required rebuild path may drop the current channel
+immediately. These local availability transitions mint no peer-origin evidence.
+Other scheduling inputs change only timers, request accounting and bounded
+pending state. Rule 9 alone keeps an endpoint from adopting both crossed
+attempts: adoption destroys the attempt and every candidate. Rule 7 adds a
+selection across the two endpoints, under a precondition on the lower-key
+endpoint's state. Let $A_L$ and $A_H$ be crossed attempts of the lower-key
+and the higher-key endpoint, and $c_H$ the candidate the lower-key endpoint
+made for $A_H$ before $A_L$ ends. If $A_L$'s answer opens before any echo
+of $A_H$ has opened on $c_H$, the lower-key endpoint never adopts $c_H$: it
+ignores those echoes while $A_L$ exists (rule 7) and destroys $c_H$ with
+$A_L$ (rules 3, 8 and 9). On $c_H$ it seals only the answer (rule 5), which
+adopts nothing (rule 8). Outside a Channel forgery or nonce guess the
+higher-key endpoint therefore never adopts $A_H$, and an adoption from this
+crossing pair at either endpoint is of $A_L$'s channel. If instead an echo of
+$A_H$ opens on $c_H$ first, the lower-key endpoint adopts $c_H$ and destroys
+$A_L$ before $A_L$'s answer opens (rules 7 and 9), so it never seals an echo
+on $A_L$ (rule 6) and an adoption from the pair is of $A_H$'s channel. This
+is a statement about one crossing pair, derived from rules 3 and 5--9. It
+does not exclude splits involving other attempts: a delayed echo of an
+earlier lower-key attempt can make the higher-key endpoint adopt that
+attempt's surviving candidate after the lower-key endpoint adopted a newer
+channel, and once deadlines abandon an attempt the two endpoints may later
+adopt distinct unconfirmed channels. No broader cross-endpoint invariant is
+derived here. In the bounded \texttt{linkcross.pv} scope---one life and one
+handshake per direction, with both responder adoptions---they cannot both
+record peer confirmation for incompatible channels without a lower-layer
+forgery or nonce failure. No broader temporal invariant is attributed to
+that model.
+
+The nine Link ProVerif models check the central origin, secrecy, rollback and
+crossing relationships in bounded or structural idealizations. They do not
+prove the timers, resource tables, truncation terms, restarts or this unbounded
+induction.
+
+The operation-level Go refinement treats \texttt{SealPurpose} as authenticating
+the purpose through a still-live Session; admission later consumes that
+Session into Link state. It groups \texttt{StartChannel}, \texttt{OfferHandshake} and
+\texttt{AcceptHandshake} with rules 3--8; \texttt{CannotInitiate},
+\texttt{ReceiveHint}, \texttt{Probe}, \texttt{ResetBackoff} and
+\texttt{Rebuild} with the bounded availability rules; \texttt{Receive} with
+rules 5--13 and lower-layer authentication, while allowing an unauthenticated
+replay/too-old result to resend retained opener bytes and an unmatched
+confirmation to be held without authorizing adoption; \texttt{Seal} with
+current-channel data; \texttt{StartRekey} with rule 14; \texttt{Tick} with the
+ordered timers, including dropping the current channel, reporting
+\texttt{LinkDown} and seeking when its Driver reports
+\texttt{DriverRebuildRequired}; \texttt{Wake} with observation only; accessors with
+observation; and \texttt{Zero} with the terminal state. No scheduling-only
+input mints a cryptographic authorization.
+
+\begin{theorem}[Link safety]\label{thm:link-safety}
+Under $\mathsf{LSTATE}$ and the lower-layer theorems:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item an honest adoption, confirmation, authenticated peer-abandonment record
+  or successful probe has the terminal peer-origin meaning stated above, except
+  with the lower-layer advantage, control-guessing terms or a relevant nonce
+  collision; a causal ordering claim additionally pays every fresh prerequisite
+  slot as described below; local timeout or eviction is local abandonment only;
+\item application records on the current channel inherit Channel
+  confidentiality, integrity, replay and past-record security;
+\item the Link root and refusal key remain internal under their reserved labels,
+  while the tag intentionally reveals its 64-bit prefix and permits traffic
+  linkage for the channel; and
+\item in the forked experiment of \cref{def:rb}, the initial
+  channel roots of lives accepting one selected handshake family $h$
+  have the selective random-function comparison of \cref{lem:mlink-salted},
+  with independent post-restore randomness and final surviving-route
+  freshness under the derivation-recognizable guard
+  $\mathsf{Fresh}_{rb}^{D}(h;\{L^*\})$. Its losses are
+  $\varepsilon_{\mathrm{mlink\mbox{-}root}}(h;T)$,
+  $\varepsilon_{\mathrm{salt}}(h)$ and the salt expansion advantage.
+  A claim requiring unequal ideal roots also pays
+  $\varepsilon_{\mathrm{linkrootcoll}}(h)\leq\binom{\ell_h}{2}2^{-256}$.
+  A claim over several predeclared families sums
+  these complete family-specific losses unless a joint all-family game is
+  stated. The cross-life record-rejection consequence here is limited to a
+  post-salt epoch-zero Channel record presented to a receiving life already
+  bound to its independently drawn target salt, under
+  $\mathsf{Fresh}_{rb}^{D}(h;\{L^*,R_0^{(i)}\})$ and the $B_{rb0}$ bound
+  below. It excludes the replayed
+  pre-salt Session purpose record and the answer frame that carries the salt.
+\end{enumerate}
+Each peer-origin item is a selected-target statement for one predeclared tuple
+$u=(f,v,a)$. The first-use slot $f$ identifies a LinkRoot family and the first
+creation or receive-trial use of one salt class. The verification slot $v$
+identifies the eventual attempt or candidate, receiving control type and
+direction, and lower-layer epoch and sequence. Both are selected before $f$
+obtains its adversarial or honest salt. At $f$, that salt defines the class and
+the target is live only if no earlier slot in that LinkRoot family used the
+same salt. The target also predeclares one route anchor $a\in\mathcal A(t_{f,v})$ of the
+Channel theorem. An initial
+anchor programs the salt-derived root before its first descendant and carries
+the programmed secret through every later old-input rekey. A transition
+anchor preserves the same $(LinkRoot,Salt)$ class identifier and all state
+through its selected epoch, begins replacement at that fresh rekey, and
+carries the programmed secret through every later old-input rekey. Every use
+of the class follows the same anchor and per-position secrets, while each
+trial keeps its own mutable Driver/Channel state. If $v$ does not use the
+class and anchor selected at $f$, the target aborts. No root is programmed
+after a relevant prefix is visible.
+
+The finite set $\mathcal U$ contains all capped $(f,v,a)$ slots permitted by
+the experiment's attempt, receive, anchor and adversarial-query bounds. Each
+$B_{\mathrm{record}}(t_{f,v},a)$ is the complete Channel continuation for
+that slot. It includes the core/MLINK reserved-export bridge and salt-root
+EXPAND hop only for the initial anchor. A transition anchor instead includes
+its fresh Session bridge and every later old-input rekey loss while leaving
+earlier Link state concrete. Define
+\[
+B_{\mathrm{link}}(f,v,a)=B_{\mathrm{record}}(t_{f,v},a)+
+L_{\mathrm{control}}(f,v,a),
+\]
+where $L_{\mathrm{control}}(f,v,a)$ contains every control-nonce collision or
+guess term relevant to that selected salted origin claim, but no tag-uniqueness
+term. The public tag is routing data and every peer-origin conclusion still
+requires selected Channel authentication. The refusal-code bound above is separate
+and is not indexed by $(f,v,a)$. Adaptive selection costs
+$\sum_{(f,v,a)\in\mathcal U}B_{\mathrm{link}}(f,v,a)$. Every summand
+contains its own complete Channel and control-authentication endpoint. A
+common loss may be factored only under a joint multi-anchor, multi-salt,
+multi-control or multi-target reduction. The bounded
+symbolic Link models establish origin structure, not this quantitative
+first-use/verification population.
+
+A causal conclusion spanning several authenticated transitions uses a finite
+predeclared ordered vector of these targets, one for every prerequisite and the
+terminal evidence. Each slot satisfies its own freshness predicate. A
+first-bad partition charges the sum of their complete $B_{\mathrm{link}}$
+values, without sharing Channel or primitive endpoints absent a joint game.
+Thus one selected initiator-to-responder confirmation record establishes its
+origin and historical possession, but not by itself that the initiator's
+earlier adoption followed the responder's. That order also requires the
+responder-to-initiator record which caused adoption to be fresh and included in
+the vector. If a prerequisite direction is stale, the computational conclusion
+stops at terminal origin. The bounded ProVerif models check causal shape under
+ideal authenticated constructors; they do not remove this concrete multi-slot
+condition.
+\end{theorem}
+
+\begin{assumption}[MLINK-ROOT, selected leaf in the forked experiment]
+\label{ass:mlink-root}
+Fix a candidate $h$ of \cref{def:rb} before execution and a bounded
+terminal test $T$, including its entire interactive continuation. Write
+$W^0$ for the real experiment. In $W^h$, at the first internal derivation
+for the selected family, reserve a single independent
+$L^*\gets\{0,1\}^{256}$. Substitute it only at that family's reserved
+Link-base tuple in every holder, including the initiator and every
+restored life. Recompute every descendant from the substituted value.
+All other computations, including early tag observations, refusal
+siblings and their codes, permitted off-family reveals and validation,
+follow their ordinary rules. Neither endpoint hands out a candidate
+base as a distinguishing challenge. If the candidate never latches,
+no substitution is made. Mutable states and salt trials still follow the
+schedule and randomness of each life.
+
+Take $T$ in $[0,1]$ for an event or in $[-1/2,1/2]$ for the normalized
+bit game of \cref{sec:experiment}. In world $w$ let $M_{h,r}^w$ indicate
+that final designation selects this realized candidate, the claim is
+fresh under $\mathsf{Fresh}_{rb}$, and $r$ is the first surviving route
+in the fixed order $C_1,C_2,C_3,C_4,PQ$. A route fixed as part of a
+selective experiment may instead test just its own survival. Where an
+embedding guesses a provenance or witness slot, refine $M$ by the
+corresponding terminal match and sum over the predeclared guesses.
+Define the residual advantage for this test by
+\begin{align*}
+ d_{h,r}(T)&=
+ \left|\mathbb E_{W^0}[M_{h,r}^0 T^0]
+       -\mathbb E_{W^h}[M_{h,r}^h T^h]\right|,\\
+ \varepsilon_{\mathrm{mlink\mbox{-}root}}(h;T)&=\sum_r d_{h,r}(T).
+\end{align*}
+The premise is an upper bound on these fixed-candidate gaps for the
+stated time and query budgets. The common rule for $M$ is evaluated on
+each world's own final history; an unrealized or stale candidate scores
+zero there. Each masked payoff is a distinguisher's output probability
+(up to the common $1/2$ shift for a centered test). No conditional
+probability given survival occurs. We suppress $T$ only when the
+continuation is specified, e.g., the particular record target below.
+\end{assumption}
+
+\begin{assumption}[Rollback-aware Session-root switch]
+\label{ass:rb-switch}
+For each fixed $(h,r,T)$ and continuation $b\in\{0,1\}$, compare the
+actual Session root of the selected family with one independent 48-byte
+root $U$ used for all its internal operations from the first derivation.
+Continuation $b=0$ evaluates every leaf normally; continuation $b=1$
+keeps the single selected $L^*$ override in force. Other families stay
+real. Let $S_b$ bound this masked gap for the full fork/reveal interface,
+with the \emph{same} terminal test and mask on both sides. This is a
+protocol-specific premise. The no-Restore core theorem does not supply it.
+\end{assumption}
+
+\begin{lemma}[Selective export reduction]\label{lem:rb-leaf}
+Under \cref{ass:rb-switch}, let $P_b$ bound replacing all expansions under
+$U$ by a single random function in continuation $b$, on the exact framed
+inputs, with the protocol's truncations. Couple the two ideal centers so that
+their public trajectories, effective selected base and every common random
+coin used by $T$ agree. In the ordinary center the freshness mask then compares
+the pair $(B,B)$, while in the
+overridden center it compares $(O,B)$ for an independent, otherwise unused
+256-bit ordinary base $O$. Define $\Gamma_{h,r}(T)$ as the absolute difference
+between the two expected masked payoffs in these coupled centers. Subject to
+this shared-key simulation,
+\[
+ d_{h,r}(T)\le S_0+P_0+\Gamma_{h,r}(T)+P_1+S_1 .
+\]
+Always
+$\Gamma_{h,r}(T)\le\lVert T\rVert_\infty\Pr[\text{the masks differ}]$.
+If at most $Q$ distinct 32-byte candidates are compared with $O$, every such
+candidate is independent of $O$ until the first equality, and $O$ is unused
+elsewhere, the union bound gives
+$\Gamma_{h,r}(T)\le\lVert T\rVert_\infty\min(1,Q/2^{256})$.
+The general fork/reveal interface does not obtain this numerical bound without
+those conditions.
+\end{lemma}
+
+\begin{proof}
+Switch to $U$ in the ordinary continuation and then replace its
+expansions jointly. This includes both directions, the early tag,
+refusal, every allowed export and the selected base, preserving repeated
+inputs. Couple the effective selected base $B$ to the independent $L^*$ in
+the overridden center. That center also retains an independent ordinary
+base $O$ for the world-relative freshness test. Thus the public
+trajectories agree, but the masks can differ when an allowed candidate equals
+$O$ while no common condition, including equality with $B$, already rejects
+both; $\Gamma_{h,r}(T)$ charges this center step. Leave the effective base
+overridden. Undo the ordinary expansion hop at
+every entry, including the latent selected entry used by the mask, then undo
+the core switch in the overridden continuation.
+The tag and refusal in the last world are the actual siblings under the
+actual Session key. A single consistent computation serves every exact
+replay. Each of the five adjacent gaps is for the full unconditioned
+masked payoff. For a requested reveal that permanently kills the fixed
+candidate the simulator may stop with zero event score or an independent
+fair output for a centered score.
+
+These reductions require an online identification of every equivalent
+primitive input, including aliases introduced by a later fork. Inputs or
+secret keys that accidentally coincide across logical families cannot be
+split by a private branch identifier. The simulator must preserve the
+joint law or charge an explicit coupling or collision bound in the
+affected endpoint. In particular $P_b$ is the ordinary expansion PRF
+only when all uses of its key and the selected tuple can be answered by
+that interface with the required reveals. An implementation of $S_b$ that
+itself uses two KEM-correctness bookends pays both each time:
+using two such bounds can cost $4\delta^{rb}$. The no-Restore theorem
+does not supply $S_0$ or $S_1$. The direct selected-$PQ$ strategy of
+\cref{rem:rb-pq} uses a different sequence of hops.
+\end{proof}
+
+For an adaptive designation from a finite predeclared family set
+$\mathcal H_{rb}$, the conservative replacement budget for $T$ is
+\[
+               \sum_{h\in\mathcal H_{rb}}\sum_r d_{h,r}(T).
+\]
+Indeed the masked scores partition the real payoff, and for fixed $h$
+they partition that selected family's score in $W^h$. The triangle
+inequality therefore compares the real payoff with the \emph{sum} of
+these selective endpoint scores. In particular an event bound adds
+each selective ideal event probability to the corresponding gap budget.
+The right-hand sum need not be the expectation of a single experiment.
+One may neither minimize route losses after the reveals nor program the
+family selected at termination after its tag or other descendants have
+been seen. One joint ideal game could program a predeclared set of
+families from their first uses. A causal hybrid for that joint game
+would switch them in a predeclared order and prove each adjacent gap
+with the earlier switches already active, including all disclosures of
+those other families. The selective premise above supplies none of
+those additional contexts.
+
+\begin{lemma}[Salt-derived roots under MLINK-ROOT]\label{lem:mlink-salted}
+In the selected ideal world $W^h$ of \cref{ass:mlink-root}, let
+$\rho_i$ be the honest responder salts. For the full continuation,
+mask the test by final designation,
+$\mathsf{Fresh}_{rb}^{D}(h;\{L^*\})$ and
+survival of an admissible route in each world. The masked gap to
+a salt table with independent uniform 32-byte entries at the honest
+salts and consistent answers to every trial, in place of the
+$R_0^{(i)}=D(L^\ast,\operatorname{AAD}(L_L,\rho_i),32)$, is at most
+$\varepsilon_{\mathrm{salt}}(h)+\varepsilon_{\mathrm{expand,salt}}(h)$.
+\end{lemma}
+
+\begin{proof}
+The extra derivation-recognizable guard is necessary because neither the
+one-point Extract challenge nor the subsequent hidden-key expansion challenge
+supplies the selected raw base. For each disclosed or publicly recomputable
+off-family candidate $X$, the simulator computes $D(X,I_{rec},32)$. In the
+Extract hops it computes the selected response from the supplied PRK; in the
+expansion hop it queries the real or ideal oracle at $I_{rec}$. It can
+therefore stop with zero score on every excluded alias throughout the composed
+switch. At the concrete starting endpoint it recognizes every raw equality
+$X=L^*$. In switched worlds it follows the observable guard, which need not
+equal raw-root comparison and may exclude additional probe-output
+coincidences. The salt-expansion query cap includes this one extra probe.
+The sibling exports $T_{full}$ and $K_{ref}$ are independent of $L^\ast$ in
+the ideal world, and $L^\ast$ is a uniform hidden key, so the EXPAND game of
+\cref{ass:symmetric} replaces $D(L^\ast,\cdot,32)$ on the $L_L$ domain by
+a random function at loss $\varepsilon_{\mathrm{expand,salt}}(h)$. This also
+covers the initiator's trials of adversarial salts. A disclosure of the
+protected base permanently kills this test, so a simulator can stop at
+that disclosure with zero score. Pad the honest salt draws to $\ell_h$ independent draws
+before observing stopping or acceptance. Their collision probability
+is at most $\varepsilon_{\mathrm{salt}}(h)$. At their distinct framed
+inputs a single random function gives independent uniform values.
+Duplicate adversarial trials, including an earlier trial at a later
+honest salt, read the same table entry. The comparison is of complete
+interactive games with descendants recomputed from that table. Equality
+between independent output draws is the separate term
+$\varepsilon_{\mathrm{linkrootcoll}}(h)\leq\binom{\ell_h}{2}2^{-256}$, paid
+only by a claim that needs it.
+\end{proof}
+
+\begin{proof}[Proof of \cref{thm:link-safety}]
+In a no-rollback clause with the initial anchor, apply
+\cref{lem:record-export} to the joint reserved values and expose the same
+public tag prefix in both worlds. EXPAND replaces the salt-derived root. With
+a transition anchor, keep all prior Link state concrete, apply the fresh-input
+rekey replacement at the anchor and carry it through each later old-input
+transition. In either case \cref{thm:channel} protects every sealed control
+and application record. $\mathsf{LSTATE}$ determines which
+authenticated records cause adoption, confirmation, abandonment and probes.
+The refusal bound is the selected-family $B_{refusal}(h)$ bridge, truncated-
+HMAC PRF and guessing continuation above. For rollback, the ordinary bridge does not apply because its game excludes
+Restore. Instead apply MLINK-ROOT: replace the shared root by $L^\ast$ in
+every restored life and in the initiator, and recompute its descendants.
+The snapshot duplicates
+only persistent identity/prekey/OTK state, not an existing Link, Channel,
+salt or RNG state. \Cref{lem:mlink-salted} then gives jointly uniform
+salt-derived roots, with the salt-collision and expansion terms; the
+uniform-root collision term covers equality between those independent draws.
+For a selected post-salt cross-life epoch-zero Channel-record target, the
+receiving life is already bound to the independently drawn salt selected by
+its salt-class first-use slot. The replayed Session purpose record and the
+answer frame carrying that salt are outside the claim. The receiving life's
+salt-derived root, selected
+direction seed, target chain prefix and message key, and all peer or clone
+copies used by the target game remain hidden under the Channel freshness
+premise. The record continuation also applies
+$\mathsf{Fresh}_{rb}^{D}(h;\{L^*,R_0^{(i)}\})$ to the base and its selected
+salt-derived root; the $\varepsilon_{\mathrm{expand,dir}}$ query budget
+includes the child root's private probe. A recovery target additionally
+requires erasure of the used message key. Later rekeys may be generated
+honestly from programmed $Q_0$ as auxiliary
+continuations, but are not challenged here. Cross-life epoch-zero record
+rejection then uses a second EXPAND hop for the directional seed, followed by
+the Channel's CHAIN and AEAD-forgery bounds. First condition on no IV collision
+among any two honest seals in the selected continuation, charged by the global
+$\varepsilon_{\mathrm{iv}}(r)$ cap. If an old record were byte-identical to a
+record in the receiving life's expected peer-send seal log, their carried IVs
+would be equal, even if their raw keys differed. Outside that event, every
+accepted old record is absent from the selected logical user's seal log and is
+the INT-CTXT event. The global all-seal cap also upper-bounds the ordinary
+per-raw-key IV hazard; per-raw-key accounting alone would not cover this log-
+collision case. A
+later-epoch claim would require its complete
+$B_{\mathrm{record}}(t,a)$ continuation. An initial anchor could carry the
+MLINK-programmed secret through charged old-input rekeys; a fresh anchor would
+also need a fresh-Session bridge formulated for the rollback experiment,
+because the ordinary core bridge excludes Restore. Neither extension is
+claimed here. The deterministic public
+tag may repeat; peer origin does not require its uniqueness. The nonce terms
+account for their intentional truncation or public comparison. This is an operational rejection statement,
+not deterministic inequality of every later directional seed or message key.
+Latent descendant equality is covered when exercised as a selected cross-life
+acceptance by the logical-user AEAD game; an unconditional all-position
+raw-key-inequality claim would need a separately indexed collision reduction.
+This result is probabilistic, not literal injectivity.
+\end{proof}
+
+For one predeclared replayed-handshake family $h$ and selected post-salt
+cross-life epoch-zero Channel-record target $r$, let $T_r$ score its
+acceptance with the salt-class first-use, target and record-freshness rules
+above, including the two-slot derivation-recognizable guard. Define the
+complete bound
+\[
+\begin{aligned}
+B_{rb0}(h,r)\leq{}&
+ \varepsilon_{\mathrm{mlink\mbox{-}root}}(h;T_r)
+ +\varepsilon_{\mathrm{salt}}(h)
+ +\varepsilon_{\mathrm{expand,salt}}(h)\\
+ &+\varepsilon_{\mathrm{expand,dir}}(h,r)
+ +\varepsilon_{\mathrm{linkrootcoll}}(h)\\
+ &+\varepsilon_{\mathrm{chain}}(r)
+ +\varepsilon_{\mathrm{record}}(r)+\varepsilon_{\mathrm{iv}}(r).
+\end{aligned}
+\]
+Each term is instantiated in that family/target game's own continuation.
+Adaptive selection over finite predeclared family and record sets sums the
+complete $B_{rb0}(h,r)$ values; it does not share their CHAIN or AEAD endpoints
+without a joint game. Here $h$ denotes one actual shared leaf family.
+To transfer a claim to a wire-selected honest replay solely by identifying
+encapsulation with decapsulation, budget a possible mismatch wherever
+that identification is used: up to $\delta^{rb}$ in an event experiment,
+or $2\delta^{rb}$ across two endpoints, unless the same event in those
+same experiments is already included in the selected bound.
+
+\subsection{Adoption consistency}
+
+An adversarial scheduler can drop every frame forever, and a peer can stop,
+so unconditional convergence is impossible. This note proves no unbounded
+convergence theorem for the complete rule set. It proves the following
+consistency facts, which hold on every schedule.
+
+\begin{lemma}[Link adoption consistency]\label{lem:link-consistent}
+Under $\mathsf{LSTATE}$ and outside the losses of \cref{thm:link-safety}:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item each endpoint holds at most one current channel, and only adoption
+  installs one; adoption destroys the previous current channel, the attempt
+  and every candidate;
+\item if a responder adopts the candidate whose answer opened on an
+  initiator's attempt, and the initiator adopts that attempt, the two adopt
+  the same channel: both derive it from the same Session and salt; and
+\item an initiator that adopts on a ready carrying its own nonce knows that
+  the responder had adopted that channel when it sealed the ready, and an
+  endpoint whose post-adoption confirmation succeeds knows that the peer had
+  adopted that channel when it sealed the confirming record.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+Item (i) is rule 9 and the induction of \cref{sec:link}. For (ii), rules 5
+and 6 derive both channels from the consumed Session and the salt carried
+by the answer, by the deterministic derivation of the Link keys, and rule 6
+drops every later answer once one has opened. Item (iii) is the peer-origin
+meaning of \cref{thm:link-safety}(i) for the adopting or confirming record,
+together with rules 7--9: an endpoint that follows the rules seals a ready,
+a confirmation echo or application data on a channel only after adopting
+it, and a responder is confirmed only by a ready carrying its nonce or by a
+record of application data.
+\end{proof}
+
+Neither conclusion of (iii) says that the peer still holds the channel when
+the record opens: a sealed record depends on no later state of its sender,
+and a queued authenticated record has the same limitation.
+
+The lemma does not say that the two endpoints come to hold one channel, and
+the rules do not ensure it on every schedule. A lower-key endpoint whose own
+attempt has its answer open ignores the peer's echo (rule 7) and, at that
+attempt's deadline, destroys the attempt and every candidate (rule 3), so a
+crossing attempt whose every frame was delivered can end with neither
+endpoint adopting it. A delayed echo of an earlier attempt can make the
+higher-key endpoint adopt that attempt's surviving candidate after the
+lower-key endpoint adopted a newer channel. SPEC sections 13 and 17 describe
+how such splits end through failed confirmation, probes and renewed seeking,
+and SPEC section 18 rests the complete Link rules on tests: each rule alone, two
+endpoints driven through the sequences that split them and through loss,
+delay, restarts and input from a party without the keys, and a seeded
+search that requires one common channel once the network is honest. The
+bounded TLA+ abstraction in \texttt{formal/temporal/} checks this convergence
+shape for two endpoints with two reusable channel-token names each, which are
+checked to suffice for any number of attempts, and for the
+offer/answer/echo/ready/confirmation core. It assumes no message loss, weak
+fairness for each endpoint's starts and timeouts, per-message weak fairness and
+a progress-sensitive deadline abstraction, and needs no fairness of expiry; the
+deadline abstraction excludes the schedule above in which an answered lower-key
+attempt dies after every frame was delivered. It deliberately omits resends,
+confirmation failure beside a pending local attempt, the abandoned record,
+probes, hints, rebuilds, rekey, numeric backoff and the rest of the complete
+rule set; an unbounded temporal proof of all rules remains open.
+
+SPEC section 13 has a responder draw its salt from the system generator, so
+that two lives repeat it with probability $2^{-128}$, and bounds tag equality
+with 8-byte tags and at most ten held by $11\cdot 2^{-64}$ per handshake for
+ideal outputs, hence by $n\cdot 11\cdot 2^{-64}$ over $n$ distinct
+handshakes; section 17 conditions the rollback claim on distinct salts. Both
+are probabilistic events. Their nonzero lifetime terms are the explicit
+$\varepsilon_{\mathrm{salt}}$ term and, only for a separately instantiated
+fresh tag set, $B_{tag\mbox{-}set}$, whose summands add the derivation
+advantages to the $(a_g+1)2^{-64}$ term; the implementation detects some
+realized collisions rather than making them impossible. Peer origin does not
+depend on tag uniqueness.
+
+These Link arguments are paper inductions over the rule groups, supported by
+deterministic simulation, hostile-schedule search and the bounded temporal
+abstraction above. They are not a mechanically checked unbounded proof of the
+complete Link and give no latency bound.

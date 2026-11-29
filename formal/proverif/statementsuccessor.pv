@@ -1,0 +1,103 @@
+(* expect: true true false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Bounded symbolic model of one successor transition. The identity certifies
+   one sibling without predecessor authorization, and the predecessor
+   authorizes another body without an identity certificate. Only the body
+   carrying both origins may be accepted. Reusable predecessor signing keys
+   are disclosed; the reserved XMSS state is not. *)
+
+type xsecret.
+type xpublic.
+fun mlpub(mlsecret): mlpublic.
+fun edpub(edsecret): edpublic.
+fun mlsign(bitstring, mlsecret): bitstring.
+fun edsign(bitstring, edsecret): bitstring.
+reduc forall m: bitstring, sk: mlsecret;
+  mlcheck(m, mlpub(sk), mlsign(m, sk)) = true.
+reduc forall m: bitstring, sk: edsecret;
+  edcheck(m, edpub(sk), edsign(m, sk)) = true.
+fun xpub(xsecret): xpublic.
+fun xsign(bitstring, xsecret): bitstring.
+reduc forall m: bitstring, sk: xsecret;
+  xcheck(m, xpub(sk), xsign(m, sk)) = true.
+
+fun successorbody(bitstring, bitstring, mlpublic, edpublic, xpublic): bitstring.
+fun successorinput(bitstring, bitstring): bitstring.
+fun keyid(bitstring): bitstring.
+const generation1, successorLabel: bitstring.
+free successorMaterial: bitstring [private].
+
+event SuccessorIssued(bitstring).
+event SuccessorAuthorized(bitstring, bitstring).
+event SuccessorAccepted(bitstring, bitstring).
+
+query predecessor: bitstring, body: bitstring;
+  event(SuccessorAccepted(predecessor, body))
+  ==> event(SuccessorIssued(body)) && event(SuccessorAuthorized(predecessor, body)).
+query predecessor: bitstring, body: bitstring;
+  event(SuccessorAccepted(predecessor, body))
+  ==> event(SuccessorAuthorized(predecessor, body)).
+query predecessor: bitstring, body: bitstring;
+  event(SuccessorAccepted(predecessor, body)).
+query predecessor: bitstring, body: bitstring;
+  event(SuccessorAuthorized(predecessor, body)).
+
+process
+  new identityML: mlsecret;
+  new identityEd: edsecret;
+  new predecessorML: mlsecret;
+  new predecessorEd: edsecret;
+  new reservedLeaf: xsecret;
+  new successorML: mlsecret;
+  new successorEd: edsecret;
+  new successorLeaf: xsecret;
+  new certifiedOnlyML: mlsecret;
+  new certifiedOnlyEd: edsecret;
+  new certifiedOnlyLeaf: xsecret;
+  new authorizedOnlyML: mlsecret;
+  new authorizedOnlyEd: edsecret;
+  new authorizedOnlyLeaf: xsecret;
+  let predecessor = keyid((mlpub(predecessorML), edpub(predecessorEd),
+                           xpub(reservedLeaf))) in
+  let body = successorbody(predecessor, generation1, mlpub(successorML),
+                           edpub(successorEd), xpub(successorLeaf)) in
+  let certifiedOnly = successorbody(predecessor, generation1,
+                           mlpub(certifiedOnlyML), edpub(certifiedOnlyEd),
+                           xpub(certifiedOnlyLeaf)) in
+  let authorizedOnly = successorbody(predecessor, generation1,
+                           mlpub(authorizedOnlyML), edpub(authorizedOnlyEd),
+                           xpub(authorizedOnlyLeaf)) in
+  let certificateML = mlsign(body, identityML) in
+  let certificateEd = edsign(body, identityEd) in
+  let certifiedOnlyMLSig = mlsign(certifiedOnly, identityML) in
+  let certifiedOnlyEdSig = edsign(certifiedOnly, identityEd) in
+  let input = successorinput(successorLabel, body) in
+  let authorizationML = mlsign(input, predecessorML) in
+  let authorizationEd = edsign(input, predecessorEd) in
+  let authorizationXMSS = xsign(input, reservedLeaf) in
+  let authorizedOnlyInput = successorinput(successorLabel, authorizedOnly) in
+  let authorizedOnlyMLSig = mlsign(authorizedOnlyInput, predecessorML) in
+  let authorizedOnlyEdSig = edsign(authorizedOnlyInput, predecessorEd) in
+  let authorizedOnlyXMSSSig = xsign(authorizedOnlyInput, reservedLeaf) in
+  event SuccessorIssued(body);
+  event SuccessorAuthorized(predecessor, body);
+  event SuccessorIssued(certifiedOnly);
+  event SuccessorAuthorized(predecessor, authorizedOnly);
+  out(c, (mlpub(identityML), edpub(identityEd), predecessor,
+          mlpub(predecessorML), edpub(predecessorEd), xpub(reservedLeaf),
+          body, certificateML, certificateEd,
+          authorizationML, authorizationEd, authorizationXMSS));
+  out(c, (certifiedOnly, certifiedOnlyMLSig, certifiedOnlyEdSig));
+  out(c, (authorizedOnly, authorizedOnlyMLSig, authorizedOnlyEdSig,
+          authorizedOnlyXMSSSig));
+  out(c, (predecessorML, predecessorEd));
+  ! in(c, (candidate: bitstring, certML: bitstring, certEd: bitstring,
+           authML: bitstring, authEd: bitstring, authXMSS: bitstring));
+    if mlcheck(candidate, mlpub(identityML), certML) = true then
+    if edcheck(candidate, edpub(identityEd), certEd) = true then
+    let candidateInput = successorinput(successorLabel, candidate) in
+    if mlcheck(candidateInput, mlpub(predecessorML), authML) = true then
+    if edcheck(candidateInput, edpub(predecessorEd), authEd) = true then
+    if xcheck(candidateInput, xpub(reservedLeaf), authXMSS) = true then
+    event SuccessorAccepted(predecessor, candidate)

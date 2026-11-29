@@ -1,0 +1,206 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Left-or-right secrecy of the DH4-route first record against an
+   adversary that learns every non-DH4 core-hash input.
+
+   The compromise oracle answers only after the receiver has opened the
+   exact challenge ciphertext, and it then returns compromised_inputs,
+   which stands for every long-term and signed-prekey contribution to the
+   core hash.  The initiator ephemeral and receiver OTK scalars of the DH4
+   route are never revealed.  That ordering and that erasure are imposed by
+   the oracle structure; the correspondence query records the ordering and
+   is a sanity check, not a separate theorem.
+*)
+
+proof {
+  remove_assign binder initiator_ephemeral_public;
+  remove_assign binder responder_otk_public;
+  crypto rom(CoreHash);
+  crypto gdh(RouteDH) [variables: initiator_ephemeral -> a,
+    responder_otk -> b .];
+  crypto prf(ExpandI2R) **;
+  simplify;
+  crypto ind_cpa(SealFirstRecord) **;
+  success
+}
+
+type route_scalar_t [fixed,large].
+type route_public_t [bounded,large].
+expand DH_basic(
+  route_public_t,
+  route_scalar_t,
+  RouteGenerator,
+  RouteDH,
+  RouteDHIdeal,
+  RouteScalarMultiply
+).
+proba RoutePublicCollision1.
+proba RoutePublicCollision2.
+expand DH_proba_collision(
+  route_public_t,
+  route_scalar_t,
+  RouteGenerator,
+  RouteDH,
+  RouteDHIdeal,
+  RouteScalarMultiply,
+  RoutePublicCollision1,
+  RoutePublicCollision2
+).
+proba AdvGDH.
+proba RouteRerandomizationDistance.
+include(`assumptions/prime-order-gdh.ocvl')
+expand GDH_PRIME_ORDER(
+  route_public_t,
+  route_scalar_t,
+  RouteGenerator,
+  RouteDH,
+  RouteDHIdeal,
+  RouteScalarMultiply,
+  AdvGDH,
+  RouteRerandomizationDistance
+).
+
+type compromised_inputs_t [fixed,large].
+type fixed_transcript_t [bounded].
+
+type hash_key_t [fixed].
+type session_root_t [fixed,large].
+expand ROM_hash_large_3(
+  hash_key_t,
+  route_public_t,
+  compromised_inputs_t,
+  fixed_transcript_t,
+  session_root_t,
+  CoreHash,
+  CoreHashOracle,
+  NCoreHashQueries
+).
+
+type direction_label_t [fixed].
+const I2RLabel: direction_label_t.
+type record_key_t [fixed,large].
+proba AdvExpandI2R.
+expand PRF(
+  session_root_t,
+  direction_label_t,
+  record_key_t,
+  ExpandI2R,
+  AdvExpandI2R
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type effective_aad_t [bounded].
+proba AdvAEADCPA.
+proba AdvAEADIntegrity.
+expand AEAD_nonce(
+  record_key_t,
+  plaintext_t,
+  ciphertext_t,
+  effective_aad_t,
+  nonce_t,
+  SealFirstRecord,
+  OpenFirstRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvAEADCPA,
+  AdvAEADIntegrity
+).
+
+type challenge_t [bounded].
+fun Challenge(nonce_t, ciphertext_t): challenge_t [data].
+const ChallengeFailure: challenge_t.
+equation forall nonce: nonce_t, ciphertext: ciphertext_t;
+  Challenge(nonce, ciphertext) <> ChallengeFailure.
+
+event ReceiverOpened(nonce_t, ciphertext_t, effective_aad_t).
+event LongTermCompromised(
+  nonce_t,
+  ciphertext_t,
+  effective_aad_t,
+  compromised_inputs_t
+).
+
+query secret challenge_bit [cv_bit].
+query forall nonce: nonce_t, ciphertext: ciphertext_t,
+  aad: effective_aad_t, inputs: compromised_inputs_t;
+  event(LongTermCompromised(nonce, ciphertext, aad, inputs)) ==>
+  event(ReceiverOpened(nonce, ciphertext, aad)).
+
+process
+  Initialize(fixed_transcript: fixed_transcript_t) :=
+    challenge_bit <-R bool;
+    core_hash_key <-R hash_key_t;
+    compromised_inputs <-R compromised_inputs_t;
+    initiator_ephemeral <-R route_scalar_t;
+    responder_otk <-R route_scalar_t;
+    initiator_ephemeral_public <- RouteDH(
+      RouteGenerator,
+      initiator_ephemeral
+    );
+    responder_otk_public <- RouteDH(RouteGenerator, responder_otk);
+    return((initiator_ephemeral_public, responder_otk_public));
+    (
+      run CoreHashOracle(core_hash_key)
+    |
+      SealAcceptedFirst(
+        m0: plaintext_t,
+        m1: plaintext_t,
+        effective_aad: effective_aad_t
+      ) :=
+        if PlaintextLength(m0) = PlaintextLength(m1) then (
+          let route_secret = RouteDH(
+            responder_otk_public,
+            initiator_ephemeral
+          ) in
+          let root = CoreHash(
+            core_hash_key,
+            route_secret,
+            compromised_inputs,
+            fixed_transcript
+          ) in
+          let record_key = ExpandI2R(root, I2RLabel) in
+          nonce <-R nonce_t;
+          let ciphertext = SealFirstRecord(
+            if_fun(challenge_bit, m0, m1),
+            effective_aad,
+            record_key,
+            nonce
+          ) in
+          return(Challenge(nonce, ciphertext));
+
+          AcceptThenCompromise(
+            =nonce,
+            =ciphertext,
+            =effective_aad
+          ) :=
+            let receiver_route_secret = RouteDH(
+              initiator_ephemeral_public,
+              responder_otk
+            ) in
+            let receiver_root = CoreHash(
+              core_hash_key,
+              receiver_route_secret,
+              compromised_inputs,
+              fixed_transcript
+            ) in
+            let receiver_key = ExpandI2R(receiver_root, I2RLabel) in
+            let PlaintextSome(opened: plaintext_t) = OpenFirstRecord(
+              ciphertext,
+              effective_aad,
+              receiver_key,
+              nonce
+            ) in (
+              event ReceiverOpened(nonce, ciphertext, effective_aad);
+              event LongTermCompromised(
+                nonce,
+                ciphertext,
+                effective_aad,
+                compromised_inputs
+              );
+              return(compromised_inputs)
+            )
+            else return(compromised_inputs)
+        ) else return(ChallengeFailure)
+    )

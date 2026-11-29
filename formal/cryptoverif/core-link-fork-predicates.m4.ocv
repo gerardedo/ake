@@ -1,0 +1,14 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/link-fork-schedule.ocvl')
+proof { simplify; success }
+(* Unrestricted inputs include cases in which exactly one alias holds. *)
+equivalence
+ ((CheckAlias(r:session_root_t, ord:leaf_t, eff:leaf_t,
+              returned:session_root_t, derived:leaf_t) :=
+      return(Determines(r,ord,eff,returned,derived) =
+             (r=returned || ord=derived || eff=derived)))
+  | (CheckAdmission(o:bool, opts:bool, a:bool, tag:bool) :=
+      return(Admission(o,opts,a,tag)=(o && opts && a && tag))))
+ ((CheckAlias(r:session_root_t, ord:leaf_t, eff:leaf_t,
+              returned:session_root_t, derived:leaf_t) := return(true))
+  | (CheckAdmission(o:bool, opts:bool, a:bool, tag:bool) := return(true))).

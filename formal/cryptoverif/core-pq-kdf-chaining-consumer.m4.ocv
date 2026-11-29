@@ -1,0 +1,19 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* Apply the checked equivalence to a deterministic observation of one
+   derived root. The Link game uses the same equivalence after KEM. *)
+include(`assumptions/pq-kdf-chaining.ocvl')
+type observation_t [bounded].
+fun Observe(session_root_t): observation_t.
+query secret challenge_bit [cv_bit].
+proof {
+  crypto chaining_kdf **;
+  simplify;
+  merge_branches;
+  success
+}
+process
+  ObserveRoot(c2: chaining_t, info: kdf_info_t) :=
+    challenge_bit <-R bool;
+    route_secret <-R kem_secret_t;
+    if challenge_bit then return(Observe(DeriveCore(route_secret, c2, info)))
+    else (ideal_root <-R session_root_t; return(Observe(ideal_root))).

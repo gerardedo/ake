@@ -1,0 +1,110 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Bounded three-step record-chain game. One HMAC-SHA384 PRF interface is
+   used at the exact message-key and next-chain labels. The final chain key
+   is disclosed after all three records are sealed. The challenge therefore
+   captures backward privacy of the erased prefix, not secrecy of future
+   records. It is a computational companion to the unbounded CHAIN hybrid in
+   the note; it does not establish physical erasure or the record state
+   machine.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto prf(Ratchet) *;
+  crypto ind_cpa(SealRecord) *;
+  success
+}
+
+type chain_key_t [fixed,large].
+type ratchet_label_t [fixed].
+const MessageLabel: ratchet_label_t.
+const NextLabel: ratchet_label_t.
+equation MessageLabel <> NextLabel.
+proba AdvRatchet.
+expand PRF(
+  chain_key_t,
+  ratchet_label_t,
+  chain_key_t,
+  Ratchet,
+  AdvRatchet
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type aad_t [bounded].
+proba AdvRecordCPA.
+proba AdvRecordIntegrity.
+expand AEAD_nonce(
+  chain_key_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealRecord,
+  OpenRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvRecordCPA,
+  AdvRecordIntegrity
+).
+
+type transcript_t [bounded].
+fun Transcript(
+  nonce_t,ciphertext_t,
+  nonce_t,ciphertext_t,
+  nonce_t,ciphertext_t,
+  chain_key_t
+): transcript_t [data].
+const TranscriptFailure: transcript_t.
+
+param NChains.
+
+query secret challenge_bit [cv_bit].
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  foreach chain <= NChains do
+    SetupChain() :=
+      chain0 <-R chain_key_t;
+      return();
+
+      ChallengePrefix(
+        m00:plaintext_t,m01:plaintext_t,aad0:aad_t,
+        m10:plaintext_t,m11:plaintext_t,aad1:aad_t,
+        m20:plaintext_t,m21:plaintext_t,aad2:aad_t
+      ) :=
+        if PlaintextLength(m00) = PlaintextLength(m01) then (
+          if PlaintextLength(m10) = PlaintextLength(m11) then (
+            if PlaintextLength(m20) = PlaintextLength(m21) then (
+              let message0 = Ratchet(chain0,MessageLabel) in
+              let chain1 = Ratchet(chain0,NextLabel) in
+              nonce0 <-R nonce_t;
+              let ciphertext0 = SealRecord(
+                if_fun(challenge_bit,m00,m01),aad0,message0,nonce0
+              ) in
+              let message1 = Ratchet(chain1,MessageLabel) in
+              let chain2 = Ratchet(chain1,NextLabel) in
+              nonce1 <-R nonce_t;
+              let ciphertext1 = SealRecord(
+                if_fun(challenge_bit,m10,m11),aad1,message1,nonce1
+              ) in
+              let message2 = Ratchet(chain2,MessageLabel) in
+              let chain3 = Ratchet(chain2,NextLabel) in
+              nonce2 <-R nonce_t;
+              let ciphertext2 = SealRecord(
+                if_fun(challenge_bit,m20,m21),aad2,message2,nonce2
+              ) in
+              return(Transcript(
+                nonce0,ciphertext0,
+                nonce1,ciphertext1,
+                nonce2,ciphertext2,
+                chain3
+              ))
+            ) else return(TranscriptFailure)
+          ) else return(TranscriptFailure)
+        ) else return(TranscriptFailure)

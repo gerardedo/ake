@@ -1,0 +1,232 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Responder confirmation for one honest ake initiation.
+
+   The initiator signs the handshake commitment only.  FirstCommitment(sid)
+   stands for HC, and the uniformly sampled session identifier sid stands
+   for its fields.  The first record is sealed under the initiator-to-
+   responder key under AAD(TH,CallerAAD), where TH hashes the signed
+   commitment without its signature witness. The two directional keys are
+   independent and honest-only. Both correspondences follow from AEAD
+   integrity. Their initial-message argument contains the identity, session
+   ID, nonce, ciphertext and caller AAD. Composite verification is required
+   before the responder opens the first record. A single accepting oracle
+   represents linearizable OTK consumption.
+*)
+
+proof {
+  crypto int_ctxt(SealFirstRecord) **;
+  crypto int_ctxt(SealReplyRecord) **;
+  success
+}
+
+include(`assumptions/hybrid-identity.ocvl')
+
+type session_id_t [fixed,large].
+type record_key_t [fixed,large].
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type aad_t [bounded].
+
+proba AdvFirstCPA.
+proba AdvFirstIntegrity.
+expand AEAD_nonce(
+  record_key_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealFirstRecord,
+  OpenFirstRecord,
+  FirstPlaintextSome,
+  FirstPlaintextLength,
+  AdvFirstCPA,
+  AdvFirstIntegrity
+).
+
+proba AdvReplyCPA.
+proba AdvReplyIntegrity.
+expand AEAD_nonce(
+  record_key_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealReplyRecord,
+  OpenReplyRecord,
+  ReplyPlaintextSome,
+  ReplyPlaintextLength,
+  AdvReplyCPA,
+  AdvReplyIntegrity
+).
+
+type commitment_t [bounded].
+fun FirstCommitment(session_id_t): commitment_t [data].
+fun FirstAAD(session_id_t, aad_t): aad_t [data].
+fun InitialSignedInput(commitment_t): signed_input_t [data].
+
+type initial_message_t [bounded].
+fun InitialMessage(
+  identity_public_t,
+  session_id_t,
+  nonce_t,
+  ciphertext_t,
+  aad_t,
+  signature_t
+): initial_message_t [data].
+
+type initial_content_t [bounded].
+fun InitialContent(identity_public_t, session_id_t, nonce_t, ciphertext_t, aad_t): initial_content_t [data].
+
+type reply_message_t [bounded].
+fun ReplyMessage(
+  session_id_t,
+  nonce_t,
+  ciphertext_t,
+  aad_t
+): reply_message_t [data].
+
+const InitialFailure: initial_message_t.
+const ReplyFailure: reply_message_t.
+
+event InitiatorStarted(session_id_t, initial_content_t).
+event ResponderOpenedFirst(session_id_t, initial_content_t).
+event ResponderSealedReply(session_id_t, initial_content_t, reply_message_t).
+event InitiatorAcceptedReply(session_id_t, initial_content_t, reply_message_t).
+
+query forall sid: session_id_t, message: initial_content_t;
+  inj-event(ResponderOpenedFirst(sid, message)) ==>
+  inj-event(InitiatorStarted(sid, message)).
+
+query forall sid: session_id_t, initial: initial_content_t,
+  reply: reply_message_t;
+  inj-event(InitiatorAcceptedReply(sid, initial, reply)) ==>
+  inj-event(ResponderSealedReply(sid, initial, reply)) &&
+  inj-event(ResponderOpenedFirst(sid, initial)).
+
+let InitiatorProcess(
+  initiator_identity: identity_public_t,
+  ml_private: ml_sk_t,
+  ed_private: ed_sk_t,
+  sid: session_id_t,
+  i2r_key: record_key_t,
+  r2i_key: record_key_t
+) =
+  Initiate(first_plaintext: plaintext_t, first_aad: aad_t) :=
+    let commitment = FirstCommitment(sid) in
+    let initiator_signature = CompositeSign(
+      InitialSignedInput(commitment),
+      ml_private, ed_private
+    ) in
+    first_nonce <-R nonce_t;
+    let first_ciphertext = SealFirstRecord(
+      first_plaintext,
+      FirstAAD(sid, first_aad),
+      i2r_key,
+      first_nonce
+    ) in
+    let initial = InitialMessage(
+      initiator_identity,
+      sid,
+      first_nonce,
+      first_ciphertext,
+      first_aad,
+      initiator_signature
+    ) in
+    let content = InitialContent(initiator_identity,sid,first_nonce,first_ciphertext,first_aad) in
+    event InitiatorStarted(sid, content);
+    return(initial);
+
+    Confirm(reply: reply_message_t) :=
+      let ReplyMessage(
+        =sid,
+        reply_nonce,
+        reply_ciphertext,
+        reply_aad
+      ) = reply in
+      let ReplyPlaintextSome(reply_plaintext: plaintext_t) =
+        OpenReplyRecord(
+          reply_ciphertext,
+          reply_aad,
+          r2i_key,
+          reply_nonce
+        )
+      in (
+        event InitiatorAcceptedReply(sid, content, reply);
+        return(true)
+      )
+      else return(false).
+
+let ResponderProcess(
+  initiator_identity: identity_public_t,
+  sid: session_id_t,
+  i2r_key: record_key_t,
+  r2i_key: record_key_t
+) =
+  Accept(initial: initial_message_t, reply_plaintext: plaintext_t,
+    reply_aad: aad_t) :=
+    let InitialMessage(
+      =initiator_identity,
+      =sid,
+      first_nonce,
+      first_ciphertext,
+      first_aad,
+      initiator_signature
+    ) = initial in (
+      let commitment = FirstCommitment(sid) in
+      if CompositeCheck(
+        InitialSignedInput(commitment),
+        initiator_identity,
+        initiator_signature
+      ) then (
+        let FirstPlaintextSome(first_plaintext: plaintext_t) =
+          OpenFirstRecord(
+            first_ciphertext,
+            FirstAAD(sid, first_aad),
+            i2r_key,
+            first_nonce
+          )
+        in (
+          let content = InitialContent(initiator_identity,sid,first_nonce,first_ciphertext,first_aad) in
+          event ResponderOpenedFirst(sid, content);
+          reply_nonce <-R nonce_t;
+          let reply_ciphertext = SealReplyRecord(
+            reply_plaintext,
+            reply_aad,
+            r2i_key,
+            reply_nonce
+          ) in
+          let reply = ReplyMessage(
+            sid,
+            reply_nonce,
+            reply_ciphertext,
+            reply_aad
+          ) in
+          event ResponderSealedReply(sid, content, reply);
+          return(reply)
+        )
+        else return(ReplyFailure)
+      ) else return(ReplyFailure)
+    )
+    else return(ReplyFailure).
+
+process
+  Initialize() :=
+    ml_seed <-R ml_seed_t; ed_seed <-R ed_seed_t; x_seed <-R x_seed_t;
+    let initiator_identity = Identity(MLPublic(ml_seed),EdPublic(ed_seed),XPublic(x_seed)) in
+    sid <-R session_id_t;
+    i2r_key <-R record_key_t;
+    r2i_key <-R record_key_t;
+    return((initiator_identity, sid));
+    (
+      run InitiatorProcess(
+        initiator_identity,
+        MLPrivate(ml_seed), EdPrivate(ed_seed),
+        sid,
+        i2r_key,
+        r2i_key
+      )
+    |
+      run ResponderProcess(initiator_identity, sid, i2r_key, r2i_key)
+    )

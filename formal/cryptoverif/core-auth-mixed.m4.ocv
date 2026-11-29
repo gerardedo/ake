@@ -1,0 +1,265 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Mixed Session/Envelope content-origin game. Both modes use the same
+   hybrid identity and the same one-time-prekey consume slot. Signature
+   verification may repeat before one successful take; only the take is
+   injective. The signed constructors include the complete mode-specific
+   commitment, so a signature cannot cross the two domains except through
+   the explicitly charged SHA-512 collision term.
+*)
+
+proof {
+ifdef(`ED_ROUTE',`  crypto uf_cma(EdSign) initiator_ed;',`  crypto uf_cma(MLSign) initiator_ml;')
+  success
+}
+
+include(`assumptions/hybrid-identity.ocvl')
+
+type party_t [bounded].
+type context_t [bounded].
+type app_t [bounded].
+type otk_id_t [fixed,large].
+type otk_public_t [bounded,large].
+type session_commitment_t [bounded].
+type envelope_nonce_t [fixed,large].
+type envelope_aad_digest_t [fixed,large].
+type envelope_ciphertext_digest_t [fixed,large].
+type session_fields_t [bounded].
+type envelope_fields_t [bounded].
+
+fun SessionFields(
+  context_t,
+  app_t,
+  party_t,
+  party_t,
+  identity_public_t,
+  identity_public_t,
+  otk_id_t,
+  otk_public_t,
+  session_commitment_t
+): session_fields_t [data].
+fun EnvelopeFields(
+  context_t,
+  app_t,
+  party_t,
+  party_t,
+  identity_public_t,
+  identity_public_t,
+  otk_id_t,
+  otk_public_t,
+  session_commitment_t,
+  envelope_nonce_t,
+  envelope_aad_digest_t,
+  envelope_ciphertext_digest_t
+): envelope_fields_t [data].
+fun SessionInput(session_fields_t): signed_input_t [data].
+fun EnvelopeInput(envelope_fields_t): signed_input_t [data].
+equation forall session:session_fields_t, envelope:envelope_fields_t;
+  SessionInput(session) <> EnvelopeInput(envelope).
+
+type mode_t [fixed].
+const SessionMode: mode_t.
+const EnvelopeMode: mode_t.
+equation SessionMode <> EnvelopeMode.
+type request_t [bounded].
+fun Request(
+  mode_t,
+  identity_public_t,
+  signed_input_t,
+  signature_t
+): request_t [data].
+
+event StartedSession(
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+event StartedEnvelope(
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+event PreTakeSession(
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+event PreTakeEnvelope(
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+event TakenSession(
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+event TakenEnvelope(
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+event PublishedSlot(
+  identity_public_t,
+  otk_id_t,
+  otk_public_t
+).
+event TakenSlot(
+  identity_public_t,
+  otk_id_t,
+  otk_public_t
+).
+
+query forall a:identity_public_t, b:identity_public_t, m:signed_input_t;
+  event(PreTakeSession(a,b,m)) ==> event(StartedSession(a,b,m)).
+query forall a:identity_public_t, b:identity_public_t, m:signed_input_t;
+  event(PreTakeEnvelope(a,b,m)) ==> event(StartedEnvelope(a,b,m)).
+query forall a:identity_public_t, b:identity_public_t, m:signed_input_t;
+  inj-event(TakenSession(a,b,m)) ==> inj-event(StartedSession(a,b,m)) &&
+    event(PreTakeSession(a,b,m)).
+query forall a:identity_public_t, b:identity_public_t, m:signed_input_t;
+  inj-event(TakenEnvelope(a,b,m)) ==> inj-event(StartedEnvelope(a,b,m)) &&
+    event(PreTakeEnvelope(a,b,m)).
+query forall b:identity_public_t, oid:otk_id_t, otk:otk_public_t;
+  inj-event(TakenSlot(b,oid,otk)) ==>
+  inj-event(PublishedSlot(b,oid,otk)).
+
+table TrustedA(party_t,identity_public_t).
+table VerifiedRequests(
+  otk_id_t,
+  mode_t,
+  identity_public_t,
+  identity_public_t,
+  signed_input_t
+).
+
+param NA, NB, NOTKs, NStarts, NDeliveries.
+
+process
+  (foreach ai <= NA do
+    SetupA(id_a:party_t) :=
+      initiator_ml <-R ml_seed_t;
+      initiator_ed <-R ed_seed_t;
+      initiator_x <-R x_seed_t;
+      let a = Identity(
+        MLPublic(initiator_ml),
+        EdPublic(initiator_ed),
+        XPublic(initiator_x)
+      ) in
+      insert TrustedA(id_a,a);
+      return((a,initiator_x,ifdef(`ED_ROUTE',`initiator_ml',`initiator_ed')));
+
+      (
+        (foreach session_start <= NStarts do
+          StartSession(
+            id_b:party_t,
+            b:identity_public_t,
+            ctx:context_t,
+            app:app_t,
+            oid:otk_id_t,
+            otk:otk_public_t,
+            commitment:session_commitment_t
+          ) :=
+            let m = SessionInput(SessionFields(
+              ctx,app,id_a,id_b,a,b,oid,otk,commitment
+            )) in
+            let sig = CompositeSign(
+              m,
+              MLPrivate(initiator_ml),
+              EdPrivate(initiator_ed)
+            ) in
+            event StartedSession(a,b,m);
+            return(Request(SessionMode,a,m,sig))
+        ) |
+        (foreach envelope_start <= NStarts do
+          StartEnvelope(
+            id_b:party_t,
+            b:identity_public_t,
+            ctx:context_t,
+            app:app_t,
+            oid:otk_id_t,
+            otk:otk_public_t,
+            commitment:session_commitment_t,
+            nonce:envelope_nonce_t,
+            aad_digest:envelope_aad_digest_t,
+            ciphertext_digest:envelope_ciphertext_digest_t
+          ) :=
+            let m = EnvelopeInput(EnvelopeFields(
+              ctx,app,id_a,id_b,a,b,oid,otk,
+              commitment,nonce,aad_digest,ciphertext_digest
+            )) in
+            let sig = CompositeSign(
+              m,
+              MLPrivate(initiator_ml),
+              EdPrivate(initiator_ed)
+            ) in
+            event StartedEnvelope(a,b,m);
+            return(Request(EnvelopeMode,a,m,sig))
+        )
+      )
+  ) |
+  (foreach bi <= NB do
+    SetupB(id_b:party_t) :=
+      responder_ml <-R ml_seed_t;
+      responder_ed <-R ed_seed_t;
+      responder_x <-R x_seed_t;
+      let b = Identity(
+        MLPublic(responder_ml),
+        EdPublic(responder_ed),
+        XPublic(responder_x)
+      ) in
+      return((b,responder_x));
+
+      foreach otk_slot <= NOTKs do
+        PublishOTK() :=
+          oid <-R otk_id_t;
+          otk <-R otk_public_t;
+          event PublishedSlot(b,oid,otk);
+          return((oid,otk));
+
+          (
+            (foreach delivery <= NDeliveries do
+              VerifyDelivery(request:request_t) :=
+                let Request(mode,a,m,sig) = request in
+                get TrustedA(id_a:party_t,=a) in (
+                  if mode = SessionMode then (
+                    let SessionInput(SessionFields(
+                      ctx,app,=id_a,=id_b,=a,=b,=oid,=otk,commitment
+                    )) = m in
+                    if CompositeCheck(m,a,sig) then (
+                      event PreTakeSession(a,b,m);
+                      insert VerifiedRequests(oid,mode,a,b,m);
+                      return(true)
+                    ) else return(false)
+                    else return(false)
+                  ) else if mode = EnvelopeMode then (
+                    let EnvelopeInput(EnvelopeFields(
+                      ctx,app,=id_a,=id_b,=a,=b,=oid,=otk,
+                      commitment,nonce,aad_digest,ciphertext_digest
+                    )) = m in
+                    if CompositeCheck(m,a,sig) then (
+                      event PreTakeEnvelope(a,b,m);
+                      insert VerifiedRequests(oid,mode,a,b,m);
+                      return(true)
+                    ) else return(false)
+                    else return(false)
+                  ) else return(false)
+                ) else return(false)
+            ) |
+            Take(
+              mode:mode_t,
+              a:identity_public_t,
+              m:signed_input_t
+            ) :=
+              get VerifiedRequests(=oid,=mode,=a,=b,=m) in (
+                event TakenSlot(b,oid,otk);
+                if mode = SessionMode then (
+                  event TakenSession(a,b,m);
+                  return(true)
+                ) else if mode = EnvelopeMode then (
+                  event TakenEnvelope(a,b,m);
+                  return(true)
+                ) else return(false)
+              ) else return(false)
+          )
+  )

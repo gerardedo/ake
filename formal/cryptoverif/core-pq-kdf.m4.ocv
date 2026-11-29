@@ -1,0 +1,134 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   One selected derived-key path through the post-quantum route's concrete
+   zero-salt HKDF-SHA384 boundary. core-pq-kdf-interface derives the CoreKDF
+   summary that the full core-pq-route game uses to keep its chosen-ciphertext
+   state space tractable.
+
+   For one hidden ML-KEM shared secret, this game keeps repeated public
+   (DH tuple, Info) inputs deterministic and exposes the public compression
+   of the four DH contributions, DPRF-1, DPRF-2 and ordinary one-block
+   Expand as distinct transformations. Its query is derived-key record
+   privacy, not a real/ideal PRF query for the complete core KDF.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto prf(InnerDPRF) *;
+  crypto prf(OuterDPRF) *;
+  crypto prf(ExpandCore) *;
+  crypto ind_cpa(SealWithRoot) *;
+  simplify;
+  success
+}
+
+type kem_secret_t [fixed,large].
+type dh_tuple_t [bounded].
+type dh_chaining_t [bounded].
+type kdf_info_t [bounded].
+type inner_digest_t [fixed,large].
+type extracted_key_t [fixed,large].
+type outer_point_t [fixed].
+type session_root_t [fixed,large].
+
+proba AdvDHCompressionCollision.
+expand FixedCollisionResistant_hash(
+  dh_tuple_t,
+  dh_chaining_t,
+  DHChaining,
+  AdvDHCompressionCollision
+).
+
+const OuterCompressionPoint: outer_point_t.
+proba AdvDPRF1.
+proba AdvDPRF2.
+proba AdvExpandCore.
+include(`assumptions/dprf-sha384.ocvl')
+expand DPRF_SHA384_INNER(
+  kem_secret_t,
+  dh_chaining_t,
+  inner_digest_t,
+  InnerDPRF,
+  AdvDPRF1
+).
+expand DPRF_SHA384_OUTER(
+  inner_digest_t,
+  outer_point_t,
+  extracted_key_t,
+  OuterDPRF,
+  AdvDPRF2
+).
+expand PRF(
+  extracted_key_t,
+  kdf_info_t,
+  session_root_t,
+  ExpandCore,
+  AdvExpandCore
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type aad_t [bounded].
+proba AdvRootAEADCPA.
+proba AdvRootAEADIntegrity.
+expand AEAD_nonce(
+  session_root_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealWithRoot,
+  OpenWithRoot,
+  PlaintextSome,
+  PlaintextLength,
+  AdvRootAEADCPA,
+  AdvRootAEADIntegrity
+).
+
+type challenge_t [bounded].
+fun Challenge(nonce_t, ciphertext_t): challenge_t [data].
+const ChallengeFailure: challenge_t.
+equation forall nonce: nonce_t, ciphertext: ciphertext_t;
+  Challenge(nonce,ciphertext) <> ChallengeFailure.
+
+param NUsers.
+param NQueriesPerUser.
+
+query secret challenge_bit [cv_bit].
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  (foreach user <= NUsers do
+    SetupRoute() :=
+      route_secret <-R kem_secret_t;
+      return();
+
+      foreach derivation <= NQueriesPerUser do
+        SealDerived(
+          m0:plaintext_t,
+          m1:plaintext_t,
+          aad:aad_t,
+          dh:dh_tuple_t,
+          info:kdf_info_t
+        ) :=
+          if PlaintextLength(m0) = PlaintextLength(m1) then (
+            let inner = InnerDPRF(route_secret, DHChaining(dh)) in
+            let extracted = OuterDPRF(inner, OuterCompressionPoint) in
+            (* SealWithRoot is a synthetic test consumer keyed directly by
+               the derived root. It is not a concrete core-Session or record
+               key path; those derive a directional key first. *)
+            let root = ExpandCore(extracted, info) in
+            nonce <-R nonce_t;
+            let ciphertext = SealWithRoot(
+              if_fun(challenge_bit,m0,m1),
+              aad,
+              root,
+              nonce
+            ) in
+            return(Challenge(nonce,ciphertext))
+          ) else return(ChallengeFailure)
+  )

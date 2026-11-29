@@ -1,0 +1,87 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/link-replay.ocvl')
+type image_t [fixed,large].
+type publication_t [bounded].
+fun Published(kem_ciphertext_t): publication_t [data].
+const NoMessage: publication_t.
+const AuxiliaryLife: life_t.
+equation AuxiliaryLife <> Life1.
+equation AuxiliaryLife <> Life2.
+table Image(image_t, bool).
+table Spent(life_t).
+table Born(kdf_info_t).
+table PQHistory(bool).
+table Disclosure(kdf_info_t, bool).
+
+(* Each key here is a returned 48-byte Session root. The associated leaf
+   is its public derivation at the target base input. Actual byte and
+   framing aliases outside this typed interface are external guards. *)
+table Returned(session_root_t, leaf_t).
+letfun Determines(root:session_root_t, ordinary:leaf_t, effective:leaf_t,
+                   other:session_root_t, other_base:leaf_t) =
+    other = root || other_base = ordinary || other_base = effective.
+define(`Admission',`($1 && $2 && $3 && $4)')dnl
+
+define(`ENROLL',`key_seed <-R keypairseed_t;')dnl
+define(`SAVE_BEFORE',`insert PQHistory(pre_disclose);
+    before_image <-R image_t;
+    insert Image(before_image, true);')dnl
+(* A failed final initiator claim exposes neither its root nor ciphertext.
+   Its derivation used independent local coins. There are no later calls
+   on that branch. In particular, a losing receiver never calculates a root. *)
+define(`BIRTH',`let EncapPair(shared:kem_secret_t, ciphertext:kem_ciphertext_t) =
+        Encap(KEMPublic(key_seed)) in
+    let info = KDFInfo(KEMPublic(key_seed), ciphertext, selected_fields) in
+    let init_root = DeriveCore(shared, c2, info) in
+    insert Born(info);
+    replacement <-R leaf_t;
+    if claim_wins then ($1) else $2')dnl
+(* There is exactly one call for each named life. The pre-take image guard
+   and spent marker precede decapsulation and core derivation. Purpose
+   authentication and promotion, option/admission and tag checking are
+   represented by admission outcomes. Their cryptography is assumed. *)
+define(`TAKE',`get Image(=$1, =true) in
+    insert Spent($3);
+    WITH_REPLAY_SECRET($4, $2, ciphertext, key_seed)')dnl
+define(`OFF_FAMILY',`TAKE(before_image, presented_other, AuxiliaryLife, other_shared)
+    WITH_OTHER_ROOT(other_fields, other_shared)
+    let other_base = SessionExpand(other_root, BaseLabel) in
+    insert Disclosure(other_info, true);
+    insert Returned(other_root, other_base);')dnl
+define(`INIT_LINK',`let init_base = if challenge_bit then SessionExpand(init_root, BaseLabel)
+                    else replacement in')dnl
+define(`FIRST_ROOT',`TAKE(first_image, presented_first, Life1, first_shared)
+    let first_root = DeriveCore(first_shared, c2, info) in')dnl
+define(`FIRST_LINK',`if Admission($1, $2, $3, $4) then
+    let first_base = if challenge_bit then SessionExpand(first_root, BaseLabel)
+                     else replacement in
+    salt1 <-R salt_t;')dnl
+define(`SAVE_AFTER',`get Spent(=Life1) in
+    after_image <-R image_t;
+    insert Image(after_image, false);')dnl
+define(`SECOND_ROOT',`TAKE(next_image, presented_second, Life2, second_shared)
+    let second_root = DeriveCore(second_shared, c2, info) in')dnl
+define(`SECOND_LINK',`if Admission($1, $2, $3, $4) then
+    let ordinary = SessionExpand(second_root, BaseLabel) in
+    let second_base = if challenge_bit then ordinary else replacement in
+    salt2 <-R salt_t;')dnl
+define(`ON_RESTORE',`get Image(=next_image, is_available:bool) in
+      if is_available then ($1) else $2')dnl
+define(`PROBES',`(ObserveBase(init_base, $1), ObserveBase(first_base, $1),
+     ObserveBase(second_base, $1))')dnl
+define(`ROUND1',`PROBES($1)')dnl
+define(`ROUND2',`PROBES($1)')dnl
+define(`TAG',`TagPrefix(SessionExpand($1, TagLabel))')dnl
+define(`REFUSAL',`SessionExpand($1, RefusalLabel)')dnl
+define(`LOG_FIRST',`insert Disclosure(info, reveal_first);')dnl
+define(`LOG_SECOND',`insert Disclosure(info, reveal_second);')dnl
+define(`LOG_INIT',`insert Disclosure(info, reveal_init);')dnl
+define(`LOG_FINAL_ROUTE',`insert PQHistory(final_disclose);')dnl
+define(`FINAL_MASK',`if target_fields = selected_fields then (
+      get Born(=info) in (
+      get PQHistory(=true) in $2
+      else get Disclosure(=info, =true) in $2
+      else get Returned(r:session_root_t, z:leaf_t) suchthat
+              Determines(second_root, ordinary, second_base, r, z) in $2
+      else $1) else $2
+    ) else $2')dnl

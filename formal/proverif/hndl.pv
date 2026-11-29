@@ -1,0 +1,26 @@
+(* expect: true *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+free idA, idB: bitstring.
+free captured: bitstring [private].
+
+query attacker(captured) phase 1.
+
+process
+  new mlA: mlsecret; new edA: edsecret; new xA: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  new mlB: mlsecret; new edB: edsecret; new xB: exponent;
+  let ikB = privateIdentity(mlB, edB, xB) in
+  let pkA = publicOf(ikA) in
+  let pkB = publicOf(ikB) in
+  out(c, (pkA, pkB));
+  (
+    (! Initiator(ikA, idA, pkB, captured))
+  | (! Responder(ikB, idB, idA, pkA, pubReply))
+  | (phase 1; out(c, (ikA, ikB)))
+  | (phase 1; ! get spkSecrets(s: exponent) in out(c, s))
+  | (phase 1; ! get otkSecrets(o: exponent) in out(c, o))
+  (* A later quantum adversary also recovers the initiator's ephemeral X25519
+     scalar from its public value. *)
+  | (phase 1; ! get ekSecrets(e: exponent) in out(c, e))
+  )

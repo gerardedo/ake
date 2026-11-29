@@ -1,0 +1,135 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Repeated-query, multi-user real/ideal interface for the modular
+   post-quantum core KDF.
+
+   The real branch applies the exact DPRF-1, DPRF-2 and Expand sequence. The
+   ideal branch is an explicit consistent random-function table indexed by
+   the injectively framed (DH tuple, Info) pair. Repeated pairs return the
+   same root; either changed input receives an independent root. This game
+   derives the aggregate CoreKDF interface used by the larger route games
+   from the three component assumptions and public-DH collision resistance.
+
+   The explicit table avoids a random-oracle library dependency, so the same
+   source is checked with CryptoVerif's default and post-quantum libraries.
+   It contains no KEM, transcript, directional-key or AEAD path; the bounded
+   core-pq-route-bridge game checks that surrounding composition.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto prf(InnerDPRF) **;
+  crypto prf(OuterDPRF) **;
+  crypto prf(ExpandCore) **;
+  merge_arrays r_3 ideal_first_root;
+  merge_arrays r_4 ideal_extra_root;
+  merge_branches;
+  simplify;
+  merge_arrays u_11 parent_first;
+  merge_branches;
+  simplify;
+  success
+}
+
+type kem_secret_t [fixed,large].
+type dh_tuple_t [bounded].
+type dh_chaining_t [bounded].
+type kdf_info_t [bounded].
+type inner_digest_t [fixed,large].
+type extracted_key_t [fixed,large].
+type outer_point_t [fixed].
+type session_root_t [fixed,large].
+type result_t [bounded].
+type marker_t [fixed].
+const FirstMarker: marker_t.
+
+fun Result(session_root_t): result_t [data].
+
+proba AdvDHCompressionCollision.
+expand FixedCollisionResistant_hash(
+  dh_tuple_t,
+  dh_chaining_t,
+  DHChaining,
+  AdvDHCompressionCollision
+).
+
+const OuterCompressionPoint: outer_point_t.
+proba AdvDPRF1.
+proba AdvDPRF2.
+proba AdvExpandCore.
+include(`assumptions/dprf-sha384.ocvl')
+expand DPRF_SHA384_INNER(
+  kem_secret_t,
+  dh_chaining_t,
+  inner_digest_t,
+  InnerDPRF,
+  AdvDPRF1
+).
+expand DPRF_SHA384_OUTER(
+  inner_digest_t,
+  outer_point_t,
+  extracted_key_t,
+  OuterDPRF,
+  AdvDPRF2
+).
+expand PRF(
+  extracted_key_t,
+  kdf_info_t,
+  session_root_t,
+  ExpandCore,
+  AdvExpandCore
+).
+param NUsers.
+param NQueriesPerUser.
+
+query secret challenge_bit [cv_bit].
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  (foreach user <= NUsers do
+    SetupRoute() :=
+      route_secret <-R kem_secret_t;
+      return();
+
+      foreach derivation <= NQueriesPerUser do
+        Derive(dh:dh_tuple_t, info:kdf_info_t) :=
+          if challenge_bit then (
+            let inner = InnerDPRF(route_secret, DHChaining(dh)) in
+            let extracted = OuterDPRF(inner, OuterCompressionPoint) in
+            let expanded_info = info in
+            let real_root = ExpandCore(extracted, expanded_info) in
+            return(Result(real_root))
+          ) else (
+            find [unique] seen_first = ri <= NQueriesPerUser suchthat
+              defined(first_marker[ri], ideal_first_root[ri], dh[ri], info[ri]) &&
+              dh = dh[ri] && info = info[ri] then (
+                return(Result(ideal_first_root[seen_first]))
+              )
+            orfind seen_extra = ri <= NQueriesPerUser suchthat
+              defined(
+                ideal_extra_root[ri],
+                ideal_parent[ri],
+                info[ri],
+                dh[ideal_parent[ri]],
+                first_marker[ideal_parent[ri]]
+              ) &&
+              dh = dh[ideal_parent[ri]] && info = info[ri] then (
+                return(Result(ideal_extra_root[seen_extra]))
+              )
+            else (
+              find [unique] parent_first = ri <= NQueriesPerUser suchthat
+                defined(first_marker[ri], dh[ri]) && dh = dh[ri] then (
+                  ideal_extra_root <-R session_root_t;
+                  ideal_parent <= NQueriesPerUser <- parent_first;
+                  return(Result(ideal_extra_root))
+                ) else (
+                  ideal_first_root <-R session_root_t;
+                  first_marker: marker_t <- FirstMarker;
+                  return(Result(ideal_first_root))
+                )
+            )
+          )
+  )

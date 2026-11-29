@@ -1,0 +1,34 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   CryptoVerif's prime-order Gap-DH interface, used for a fixed classical
+   route.
+
+   This is the library GDH macro unchanged; AdvGDH is its Gap-DH advantage.
+   Its decision oracles include the per-scalar recognition oracles of the
+   computational note's SDH-X25519 game and exceed them: they also test
+   relations across the two scalars.  It implies the note's game on curve
+   inputs only and is stronger there.  Its group idealization does not cover twist inputs. All four routes
+   have independently generated X25519 endpoints.
+*)
+
+def GDH_PRIME_ORDER(
+  public_t,
+  scalar_t,
+  generator,
+  Shared,
+  SharedIdeal,
+  ScalarMultiply,
+  AdvGDH,
+  RerandomizationDistance
+) {
+  expand GDH(
+    public_t,
+    scalar_t,
+    generator,
+    Shared,
+    SharedIdeal,
+    ScalarMultiply,
+    AdvGDH,
+    RerandomizationDistance
+  ).
+}

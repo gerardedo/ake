@@ -1,0 +1,31 @@
+(* expect: true false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+free idA, idB: bitstring.
+free secretFS: bitstring [private].
+
+(* Handshakes run in phase 0. In phase 1 the scheduler may trigger release of
+   the OTK scalars and KEM keys independently of the identity/SPK disclosures.
+   The first query requires that this release precede knowledge of the plaintext.
+   The second reconstructs actual recovery in a run that permits release. *)
+event ReleaseOneTimeSecrets().
+query attacker(secretFS) phase 1 ==> event(ReleaseOneTimeSecrets()).
+query attacker(secretFS) phase 1.
+
+process
+  new mlA: mlsecret; new edA: edsecret; new xA: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  new mlB: mlsecret; new edB: edsecret; new xB: exponent;
+  let ikB = privateIdentity(mlB, edB, xB) in
+  let pkA = publicOf(ikA) in
+  let pkB = publicOf(ikB) in
+  out(c, (pkA, pkB));
+  (
+    (! Initiator(ikA, idA, pkB, secretFS))
+  | (! Responder(ikB, idB, idA, pkA, pubReply))
+  | (phase 1; out(c, (ikA, ikB)))
+  | (phase 1; ! get spkSecrets(s: exponent) in out(c, s))
+  | (phase 1; in(c, release: bitstring); event ReleaseOneTimeSecrets();
+       ( (! get otkSecrets(o: exponent) in out(c, o))
+       | (! get kemSecrets(k: kemsk) in out(c, k))))
+  )

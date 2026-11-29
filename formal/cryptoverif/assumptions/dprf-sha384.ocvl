@@ -1,0 +1,71 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Interfaces for the two exact hidden-message steps of zero-salt
+   HMAC-SHA384.  They deliberately expose the two premises separately:
+
+   - DPRF-1 treats the hidden 32-byte value in the inner compression block
+     as the key of a PRF over the public chaining state.  The handshake KDF
+     of the core route may query many chaining states.
+   - DPRF-2 treats the independent 48-byte inner digest as the key of a PRF
+     queried only at the fixed outer-compression point.
+
+   These are game interfaces for the computational note's bespoke
+   assumptions.  CryptoVerif does not derive either interface from the
+   concrete SHA-384 compression function.
+*)
+
+def DPRF_SHA384_INNER(
+  hidden_input_t,
+  public_chaining_t,
+  inner_digest_t,
+  InnerDPRF,
+  AdvDPRF1
+) {
+  expand PRF(
+    hidden_input_t,
+    public_chaining_t,
+    inner_digest_t,
+    InnerDPRF,
+    AdvDPRF1
+  ).
+}
+
+def DPRF_SHA384_OUTER(
+  inner_digest_t,
+  outer_point_t,
+  extracted_key_t,
+  OuterDPRF,
+  AdvDPRF2
+) {
+  expand PRF(
+    inner_digest_t,
+    outer_point_t,
+    extracted_key_t,
+    OuterDPRF,
+    AdvDPRF2
+  ).
+}
+
+(* Aggregate summary interface used by the post-quantum route game
+   core-pq-route and the restored-Link game core-link-rollback-pq.
+   core-pq-kdf-interface derives this repeated-query, multi-user real/ideal
+   interface from DPRF-1, DPRF-2, public-DH collision resistance and
+   ordinary Expand; core-pq-kdf checks one selected derived-key
+   confidentiality path through the same steps.  CryptoVerif does not
+   import one source game as a lemma into another; the exact key, input
+   and output mapping is the cross-game connection. *)
+def DPRF_SHA384_ROUTE(
+  hidden_route_t,
+  public_core_input_t,
+  root_t,
+  RouteKDF,
+  AdvDPRFSHA384
+) {
+  expand PRF(
+    hidden_route_t,
+    public_core_input_t,
+    root_t,
+    RouteKDF,
+    AdvDPRFSHA384
+  ).
+}

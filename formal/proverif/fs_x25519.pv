@@ -1,0 +1,30 @@
+(* expect: true false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* The complementary hybrid-forward-secrecy half: reveal every identity/SPK
+   secret and the one-time ML-KEM secret, but keep the one-time X25519 scalar
+   erased. The recorded first message must remain secret. *)
+
+free idA, idB: bitstring.
+free secretX25519: bitstring [private].
+
+query attacker(secretX25519) phase 1.
+(* Reachability guard: the first message that carries the secret payload
+   reaches the receiver and opens before the compromise. *)
+query mA: G; event(ReceiverGotFirst(mA, secretX25519)).
+
+process
+  new mlA: mlsecret; new edA: edsecret; new xA: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  new mlB: mlsecret; new edB: edsecret; new xB: exponent;
+  let ikB = privateIdentity(mlB, edB, xB) in
+  let pkA = publicOf(ikA) in
+  let pkB = publicOf(ikB) in
+  out(c, (pkA, pkB));
+  (
+    (! Initiator(ikA, idA, pkB, secretX25519))
+  | (! Responder(ikB, idB, idA, pkA, pubReply))
+  | (phase 1; out(c, (ikA, ikB)))
+  | (phase 1; ! get spkSecrets(s: exponent) in out(c, s))
+  | (phase 1; ! get kemSecrets(k: kemsk) in out(c, k))
+  )

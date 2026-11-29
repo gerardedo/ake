@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+title: "ake: hybrid post-quantum asynchronous key exchange for Go"
+message: "If you use ake, please cite the version you used with this metadata."
+type: software
+authors:
+  - given-names: Gerard
+    family-names: Edo
+    email: gerard@edo.dev
+abstract: >-
+  A pure-Go library implementing a hybrid post-quantum asynchronous
+  authenticated key exchange with ML-DSA-87 and Ed25519 composite
+  authentication, independent X25519 identity keys, X25519 and ML-KEM-1024
+  one-time prekeys, and directional AES-256-GCM sessions.
+keywords:
+  - cryptography
+  - authenticated-key-exchange
+  - asynchronous-key-exchange
+  - post-quantum-cryptography
+  - hybrid-cryptography
+  - x25519
+  - ed25519
+  - ml-kem
+  - ml-dsa
+  - go
+license: Apache-2.0
+repository-code: "https://github.com/gerardedo/ake"
+url: "https://edo.dev/ake"
+version: 1.0.0-alpha.1
+date-released: "2026-11-29"

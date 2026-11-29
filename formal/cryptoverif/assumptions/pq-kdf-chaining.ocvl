@@ -1,0 +1,60 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* A uniform KEM replacement W is the key for DPRF-1. The caller supplies
+   the 512-bit state C2 after the four DH contributions. This interface
+   requires no collision property of the function producing that state. *)
+type kem_secret_t [fixed,large].
+type chaining_t [fixed].
+type kdf_info_t [bounded].
+type inner_digest_t [fixed,large].
+type outer_point_t [fixed].
+type extracted_key_t [fixed,large].
+type session_root_t [fixed,large].
+const OuterPoint: outer_point_t.
+
+param NUsers, NQueries.
+proba AdvInner.
+proba AdvOuter.
+proba AdvExpand.
+expand PRF(kem_secret_t, chaining_t, inner_digest_t, InnerDPRF, AdvInner).
+expand PRF(extracted_key_t, kdf_info_t, session_root_t, CoreExpand, AdvExpand).
+
+(* For each uniform inner digest, the only secret-keyed output of this
+   game is its evaluation at the one SHA-384 outer compression point.
+   fixed_outer is the computational note's one-point DPRF-2 premise; it is
+   assumed. *)
+fun OuterDPRF(inner_digest_t, outer_point_t): extracted_key_t.
+equiv(fixed_outer)
+  !NUsers new digest: inner_digest_t;
+    OuterValue() := return(OuterDPRF(digest, OuterPoint))
+  <=(AdvOuter(time, NUsers))=>
+  !NUsers OuterValue() := new extracted: extracted_key_t; return(extracted).
+
+letfun DeriveCore(route_secret: kem_secret_t, c2: chaining_t, info: kdf_info_t) =
+  CoreExpand(OuterDPRF(InnerDPRF(route_secret, c2), OuterPoint), info).
+
+(* Both uses expand these same two oracle bodies. The producer asks for
+   their distance. Consumers use its bound with #Derive <= NUsers*NQueries,
+   including that substitution in every reduction time. check.sh pins the
+   producer result and its time equations before running either consumer. *)
+ifdef(`PROVE_CHAINING_KDF',`query_equiv(chaining_kdf)',`equiv(chaining_kdf)')
+  !NUsers new route_secret: kem_secret_t;
+    !NQueries Derive(c2: chaining_t, info: kdf_info_t) :=
+      return(DeriveCore(route_secret, c2, info))
+  <=(ifdef(`PROVE_CHAINING_KDF',`?',`
+    (* AKE_CHAINING_CONSUMER_BOUND_BEGIN *)
+    NUsers*NQueries*AdvExpand(time + NUsers*NQueries*time(CoreExpand), 1+NQueries) +
+    AdvOuter(time + NUsers*NQueries*time(CoreExpand), NUsers*NQueries) +
+    NUsers*AdvInner(time + NUsers*NQueries*
+      (time(InnerDPRF) + time(OuterDPRF) + time(CoreExpand)), NQueries)
+    (* AKE_CHAINING_CONSUMER_BOUND_END *)'))=>
+  !NUsers !NQueries Derive(c2: chaining_t, info: kdf_info_t) :=
+    find[unique] first <= NQueries suchthat
+      defined(first_root[first], c2[first], info[first]) &&
+      c2 = c2[first] && info = info[first] then return(first_root[first])
+    orfind extra <= NQueries suchthat
+      defined(extra_root[extra], c2[extra], info[extra]) &&
+      c2 = c2[extra] && info = info[extra] then return(extra_root[extra])
+    else find[unique] group <= NQueries suchthat
+      defined(first_root[group], c2[group]) && c2 = c2[group] then
+        new extra_root: session_root_t; return(extra_root)
+      else new first_root: session_root_t; return(first_root).

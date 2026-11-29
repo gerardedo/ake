@@ -1,0 +1,156 @@
+(* expect: true true false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* One responder trusts honest A and malicious M through one trust table. It
+   publishes one signed prekey and one shared OTK pool for both peers, matching
+   the Go receiver rather than giving each peer an independent responder.
+   Honest A also starts sessions toward any peer key the attacker names, M's
+   among them, so M holds handshakes A signed for M and can relay them. *)
+
+free idA, idB, idM: bitstring.
+
+event InitiatorTowardOther(pkey).
+
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+      && event(HonestIdentity(rawA))
+  ==> event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                             ctx, app, th))
+      || event(LeakIdentity(rawA)).
+
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+  ==> event(TrustedInitiator(a, rawA)).
+
+(* Reachability guard: the shared responder must actually accept malicious M,
+   or both correspondence queries above could hold vacuously for that peer. *)
+query mA: G, rawA: pkey, pkB: pkey, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, idM, b, ek, ct, spk, otk, mk,
+                       ctx, app, th)).
+
+(* Reachability guard: the shared responder must also open for honest A. The
+   premise of the first query is an opening attributed to an honest identity,
+   and without one that query could hold vacuously. *)
+query mA: G, rawA: pkey, pkB: pkey, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, idA, b, ek, ct, spk, otk, mk,
+                       ctx, app, th))
+      && event(HonestIdentity(rawA)).
+
+(* Reachability guard: honest A signs a handshake toward a peer key the
+   attacker named other than B's, the handshake an insider would relay. The
+   event is emitted only on that branch, so the guard cannot be met by A's
+   sessions toward B. *)
+query mA: G, rawA: pkey, p: pkey, b: bitstring, ek: G, ct: kemct, spk: G,
+      otk: G, mk: kempk, ctx: bitstring, app: bitstring, th: bitstring;
+  event(InitiatorTowardOther(p))
+      && event(InitiatorStarted(mA, rawA, p, idA, b, ek, ct, spk, otk, mk,
+                                ctx, app, th)).
+
+let TrustedAcceptTail(ikB: identity, idB: bitstring, ctx: bitstring,
+      ts: bitstring, spk: exponent, otk: exponent, mlsk: kemsk,
+      myotkid: bitstring, rawA: pkey, idA: bitstring, recipient: bitstring,
+      ekA: G, ct: kemct, spkid: bitstring, otkid: bitstring,
+      initsig: bitstring, n1: nonce, c1: bitstring, app: bitstring,
+      secretR: bitstring) =
+  if recipient = idB then
+  if otkid = myotkid then
+  let spkpub = exp(g, spk) in
+  let expectedSPKID = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  if spkid = expectedSPKID then
+  let otkpub = exp(g, otk) in
+  let mlpk = kempkof(mlsk) in
+  let hc = (tHC, suite, ctx, app, idA, idB, rawA, publicOf(ikB), spkid, spkpub,
+            otkid, otkpub, mlpk, ekA, ct) in
+  if verify(initsig, hc, rawA) = true then
+  let mA = xPublic(rawA) in
+  let ss = kemss(kemdec(mlsk, ct), mlpk) in
+  let th = sha((tTH, hc)) in
+  let ikm = (exp(mA, spk), exp(ekA, xSecret(ikB)), exp(ekA, spk),
+             exp(ekA, otk), ss) in
+  let sk = hkdf(ikm, (tKDF, suite, ctx, app, th)) in
+  let i2r = kdfexpand(sk, tI2R) in
+  let r2i = kdfexpand(sk, tR2I) in
+  let first = adec(i2r, n1, (th, adFirst), c1) in
+  event ReceiverGotFirst(mA, first);
+  event ReceiverOpened(mA, rawA, publicOf(ikB), idA, idB, ekA, ct, spkpub,
+                       otkpub, mlpk, ctx, app, th);
+  new n2[]: nonce;
+  event ReceiverReplied(publicOf(ikB), rawA, th);
+  out(c, (n2, aenc(r2i, n2, (th, adReply), secretR))).
+
+let TrustedAccept4(ikB: identity, idB: bitstring, ctx: bitstring,
+      ts: bitstring, spk: exponent, otk: exponent, mlsk: kemsk,
+      myotkid: bitstring, idAH: bitstring, pkAH: pkey,
+      idMH: bitstring, pkMH: pkey, secretR: bitstring) =
+  in(c, (rawA: pkey, idI: bitstring, recipient: bitstring, ekA: G,
+         ct: kemct, spkid: bitstring, otkid: bitstring, initsig: bitstring,
+         n1: nonce, c1: bitstring, app: bitstring));
+  if idI = idAH && rawA = pkAH then
+      TrustedAcceptTail(ikB, idB, ctx, ts, spk, otk, mlsk, myotkid,
+                        rawA, idI, recipient, ekA, ct, spkid, otkid,
+                        initsig, n1, c1, app, secretR)
+  else if idI = idMH && rawA = pkMH then
+      TrustedAcceptTail(ikB, idB, ctx, ts, spk, otk, mlsk, myotkid,
+                        rawA, idI, recipient, ekA, ct, spkid, otkid,
+                        initsig, n1, c1, app, secretR).
+
+let SharedResponder(ikB: identity, idB: bitstring, idAH: bitstring,
+      pkAH: pkey, idMH: bitstring, pkMH: pkey, secretR: bitstring) =
+  event TrustedInitiator(idAH, pkAH);
+  event TrustedInitiator(idMH, pkMH);
+  in(c, ctx: bitstring);
+  new spk[]: exponent;
+  new ts[]: bitstring;
+  insert spkSecrets(spk);
+  let spkpub = exp(g, spk) in
+  let spksig = sign((tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub), ikB) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  event PrekeySigned(publicOf(ikB), ctx, idB, ts, spkpub);
+  out(c, (idB, ctx, ts, spkpub, spksig));
+  ! (
+      new otk[]: exponent;
+      new mlsk[]: kemsk;
+      new otkid[]: bitstring;
+      insert otkSecrets(otk);
+      insert kemSecrets(mlsk);
+      let otkpub = exp(g, otk) in
+      let mlpk = kempkof(mlsk) in
+      let otksig = sign((tOTK, suite, ctx, idB, publicOf(ikB), ts, spkid, spkpub, otkid,
+                         otkpub, mlpk), ikB) in
+      event OTKSigned(publicOf(ikB), ctx, idB, ts, spkid, spkpub, otkid, otkpub,
+                      mlpk);
+      out(c, (otkid, otkpub, mlpk, otksig));
+      TrustedAccept4(ikB, idB, ctx, ts, spk, otk, mlsk, otkid,
+                     idAH, pkAH, idMH, pkMH, secretR)
+    ).
+
+process
+  new mlA: mlsecret; new edA: edsecret; new xA: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  new mlB: mlsecret; new edB: edsecret; new xB: exponent;
+  let ikB = privateIdentity(mlB, edB, xB) in
+  new mlM: mlsecret; new edM: edsecret; new xM: exponent;
+  let ikM = privateIdentity(mlM, edM, xM) in
+  let pkA = publicOf(ikA) in
+  let pkB = publicOf(ikB) in
+  let pkM = publicOf(ikM) in
+  event HonestIdentity(publicOf(ikA));
+  event HonestIdentity(publicOf(ikB));
+  event LeakIdentity(publicOf(ikM));
+  out(c, (pkA, pkB, pkM, ikM));
+  (
+    (! Initiator(ikA, idA, pkB, pubPayload))
+  | (! in(c, peer: pkey); if peer <> pkB then
+       (event InitiatorTowardOther(peer);
+        Initiator(ikA, idA, peer, pubPayload)))
+  | (! Initiator(ikM, idM, pkB, pubPayload))
+  | (! SharedResponder(ikB, idB, idA, pkA, idM, pkM, pubReply))
+  )

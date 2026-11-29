@@ -1,0 +1,145 @@
+(* expect: true true true false false false false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* A Link's new-channel exchange when the responder's one-time-prekey store
+   is rolled back: the same handshake is accepted by two lives of the
+   responder, which therefore hold the same session secret. rollback.pv
+   shows that the handshake itself is then opened twice; this model asks
+   what the salt in the channel root does about it.
+
+   Each life draws its own salt, derives the channel root from the Link
+   root and that salt, and seals the answer as the first record of its
+   direction. When an echo opens it adopts the channel, seals a ready and
+   then its confirmation echo, which carries a nonce of its own. Positions
+   are the sequence numbers of those three records: a life always starts at
+   zero, so two lives seal at the same positions.
+
+   The attacker reads, replays and replaces every record, and so can give
+   one life the answer, the echo and any record of the other.
+
+   The initiator is replicated: one handshake's initiator echoes every
+   answer it is given, so each life can be echoed. A Link's attempt opens
+   one answer and drops later answer frames (SPEC section 13, rule 6), so
+   with fresh salts at most one life of a handshake adopts there. The
+   replication only adds behaviour; it is what lets the last guard below
+   reach both lives, so that query 2, and query 1 for the confirmation
+   echo, are not vacuous.
+
+   Not modelled: everything linkadopt.pv leaves out, and the initiator
+   adopting or confirming. That a salt never repeats is the assumption of
+   the first instance and an operational requirement on the source of the
+   salt; the second instance shows what fails without it.
+
+   Two independent instances, told apart by the first event argument:
+     caseTwoLives   two lives, each with a fresh salt
+     caseSameSalt   two lives that draw the same salt (control) *)
+
+const lblLinkRoot: bitstring.
+const dirI2R, dirR2I: bitstring.
+const tAnswer, tEcho, tReady: bitstring.
+const posZero, posOne, posTwo: nonce.
+const lifeA, lifeB: bitstring.
+const caseTwoLives, caseSameSalt: bitstring.
+
+fun linkexport(key, bitstring): key.
+fun linkroot(key, bitstring): key.
+fun linkkey(key, bitstring): key.
+
+event Sealed(bitstring, key, nonce, bitstring).
+event IEchoed(bitstring, key).
+event RAdopted(bitstring, bitstring, key).
+(* The same adoption, with the handshake instance it belongs to, so that a
+   guard can ask for both lives of one instance. *)
+event LifeAdopted(bitstring, bitstring, bitstring, key).
+
+(* No key and position seals two different plaintexts: two records sealed
+   under one key at one position have the same plaintext. Stated for the
+   records whose content a life fixes itself, the answer and the
+   confirmation echo. *)
+query k: key, p: nonce, m1: bitstring, m2: bitstring;
+  event(Sealed(caseTwoLives, k, p, m1)) && event(Sealed(caseTwoLives, k, p, m2))
+  ==> m1 = m2.
+(* The two lives never adopt the same channel: what one life answered, or
+   what was sealed for it, does not open for the other. This and the query
+   above follow from the two salts alone; the next one rests on the check of
+   the echo a life adopts on. *)
+query k: key;
+  event(RAdopted(caseTwoLives, lifeA, k)) && event(RAdopted(caseTwoLives, lifeB, k))
+  ==> false.
+(* A life adopts only on an echo the initiator sealed under that life's own
+   channel keys. *)
+query l: bitstring, k: key;
+  event(RAdopted(caseTwoLives, l, k)) ==> event(IEchoed(caseTwoLives, k)).
+
+(* Control: with one salt for both lives, the two confirmation echoes are
+   different plaintexts under one key and position. *)
+query k: key, p: nonce, m1: bitstring, m2: bitstring;
+  event(Sealed(caseSameSalt, k, p, m1)) && event(Sealed(caseSameSalt, k, p, m2))
+  ==> m1 = m2.
+(* Control: and the two lives, each on its own echo, adopt the same
+   channel, since one salt gives them one channel root. *)
+query k: key;
+  event(RAdopted(caseSameSalt, lifeA, k)) && event(RAdopted(caseSameSalt, lifeB, k))
+  ==> false.
+
+(* Reachability guards: each life adopts, and a life seals its confirmation
+   echo. *)
+query k: key; event(RAdopted(caseTwoLives, lifeA, k)).
+query k: key; event(RAdopted(caseTwoLives, lifeB, k)).
+query k: key, m: bitstring; event(Sealed(caseTwoLives, k, posTwo, m)).
+(* Reachability guard: both lives of one rolled-back handshake adopt, the
+   situation queries 2 and 3 are about. The model's replicated initiator
+   makes it reachable; a Link's attempt echoes one life. *)
+query i: bitstring, k1: key, k2: key;
+  event(LifeAdopted(caseTwoLives, i, lifeA, k1))
+  && event(LifeAdopted(caseTwoLives, i, lifeB, k2)).
+
+let RollbackInitiator(kase: bitstring, sk: key) =
+  let base = linkexport(sk, lblLinkRoot) in
+  in(c, (salt: bitstring, a: bitstring));
+  let root = linkroot(base, salt) in
+  if adec(linkkey(root, dirR2I), posZero, dirR2I, a) = tAnswer then
+  new n: bitstring;
+  event IEchoed(kase, root);
+  out(c, (posZero, aenc(linkkey(root, dirI2R), posZero, dirI2R, (tEcho, n)))).
+
+(* The confirmation nonce is drawn before anything is received, so that it
+   is one value per life whatever the life is sent. *)
+let ResponderLife(kase: bitstring, inst: bitstring, life: bitstring, sk: key,
+                  salt: bitstring) =
+  new cn: bitstring;
+  let root = linkroot(linkexport(sk, lblLinkRoot), salt) in
+  let kR = linkkey(root, dirR2I) in
+  event Sealed(kase, kR, posZero, tAnswer);
+  out(c, (salt, aenc(kR, posZero, dirR2I, tAnswer)));
+  in(c, (q: nonce, x: bitstring));
+  let (=tEcho, n: bitstring) = adec(linkkey(root, dirI2R), q, dirI2R, x) in
+  event RAdopted(kase, life, root);
+  event LifeAdopted(kase, inst, life, root);
+  out(c, (posOne, aenc(kR, posOne, dirR2I, (tReady, n))));
+  event Sealed(kase, kR, posTwo, (tEcho, cn));
+  out(c, (posTwo, aenc(kR, posTwo, dirR2I, (tEcho, cn)))).
+
+process
+  (
+    ! new skT: key;
+      new instT: bitstring;
+      new saltA: bitstring;
+      new saltB: bitstring;
+      (
+        (! RollbackInitiator(caseTwoLives, skT))
+      | ResponderLife(caseTwoLives, instT, lifeA, skT, saltA)
+      | ResponderLife(caseTwoLives, instT, lifeB, skT, saltB)
+      )
+  )
+  |
+  (
+    ! new skS: key;
+      new instS: bitstring;
+      new saltS: bitstring;
+      (
+        (! RollbackInitiator(caseSameSalt, skS))
+      | ResponderLife(caseSameSalt, instS, lifeA, skS, saltS)
+      | ResponderLife(caseSameSalt, instS, lifeB, skS, saltS)
+      )
+  )

@@ -1,0 +1,547 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Rekey composition and transition safety}
+\label{sec:rekey}
+
+Rekey combines a secret carried from the current Channel with a consumed
+export from a fresh authenticated handshake. This part separates the
+cryptographic two-input claim from the state machine that decides which
+candidate may become active.
+
+\subsection{Derivation and confirmation}
+
+For current epoch $e$, carried secret $Q_e$, rekey-input export $H_e$ and
+stable session binding
+\[
+\begin{aligned}
+B=\operatorname{SHA384}(\operatorname{AAD}(
+ &\mathtt{ake\mbox{-}session\mbox{-}binding\mbox{-}v1},Suite,Context,AppInfo,\\
+ &ID_A,ID_B,VK_A,VK_B)),
+\end{aligned}
+\]
+write $F(K,m)$ for HMAC-SHA384 under key $K$ on the message $m$,
+and $\ell_1,\dots,\ell_6$ for the 22-byte labels
+$\mathtt{ake\mbox{-}record\mbox{-}rekey\mbox{-}}x\mathtt{\mbox{-}v1}$ with
+$x=\mathtt{cq},\mathtt{ch},\mathtt{tq},\mathtt{th},\mathtt{er},\mathtt{rs}$
+in that order. The construction computes
+\begin{align*}
+ X_e&=\operatorname{SHA384}(\operatorname{AAD}(
+  \mathtt{ake\mbox{-}record\mbox{-}rekey\mbox{-}context\mbox{-}v1},B,e+1)),\\
+ C_Q&=F(Q_e,\ell_1\concat X_e),\qquad C_H=F(H_e,\ell_2\concat X_e),\\
+ T_Q&=F(Q_e,\ell_3\concat C_H),\qquad T_H=F(H_e,\ell_4\concat C_Q),\\
+ P_e&=T_Q\oplus T_H,\\
+ R_{e+1}&=\operatorname{left}_{256}(F(P_e,\ell_5)),\qquad Q_{e+1}=\operatorname{left}_{256}(F(P_e,\ell_6)).
+\end{align*}
+The commitments, shares and $P_e$ have 48 bytes. The two final HMACs
+are truncated independently to 32 bytes. Here $H_e$ is the 32-byte export of the fresh Session under the reserved
+label $\mathtt{ake\mbox{-}record\mbox{-}rekey\mbox{-}input\mbox{-}v1}$, taken
+by $\mathsf{ConsumeRekeyInput}$ (\cref{sec:record}). $X_e$ is public. The
+labels $\ell_1,\dots,\ell_4$ are pairwise distinct and of equal length, and
+$\ell_5\neq\ell_6$, so every message is 70 or 22 bytes. Each secret keys only
+its own HMACs, and each share's message carries the commitment of the other
+input: this cross-binding gives every rekey input its own point under the
+carried secret, and every carried secret its own point under the rekey input.
+The two directional chains are distinct epoch-labeled outputs of $D(R_{e+1},\cdot,32)$, sharing one zero-salt extraction of $R_{e+1}$. A confirmation sent in direction $d$ on attempt $a$ is the output of that same derivation of an injectively framed input containing $B$,
+$e+1$, $a$ and $d$.
+
+\begin{lemma}[REKEY combiner]\label{lem:rekey-combiner}
+For a binding $B$ and a next epoch $e+1$, write $G_{B,e}(Q,H)$ for the
+64-byte output $R_{e+1}\concat Q_{e+1}$ of the construction above on 32-byte
+$Q$ and $H$. The old-input game fixes $B$ and $e$. Its
+challenger samples a bit $b$ and independent uniform 32-byte keys
+$Q^{(1)},\dots,Q^{(u)}$. The adversary adaptively submits queries $(i,H)$
+with any 32-byte $H$ of its choice, including values it selected or learned,
+and receives $G_{B,e}(Q^{(i)},H)$ when $b=1$ and $\rho_i(H)$ when $b=0$,
+where $\rho_1,\dots,\rho_u$ are independent uniform functions to 64-byte
+strings. It never receives a key. Its collision event $\mathsf{Coll}$ is that
+two queries with distinct $H\neq H'$ give equal commitments
+$F(H,\ell_2\concat X)=F(H',\ell_2\concat X)$. In the fresh-input game the
+challenger samples uniform hidden keys $H^{(1)},\dots,H^{(u)}$, and the
+binding and epoch are chosen per query, because a fresh handle can be
+consumed at another epoch or by another Channel life with the same binding:
+the adversary submits $(i,B,e,Q)$ with adversarial $B$, $e$ and $Q$ and
+receives $G_{B,e}(Q,H^{(i)})$ when $b=1$ and $\rho_i(B,e,Q)$ when $b=0$. Its
+collision event $\mathsf{Coll}$ is that two queries with distinct $(B,e)$ give
+equal $X$, or two queries with distinct $(Q,X)$ give equal commitments
+$F(Q,\ell_1\concat X)$. In both games $\mathsf{Coll}$ is a function of the
+queries alone. Both games return the
+complete 64-byte output of every query. Equal queries receive equal answers,
+so repeated inputs, whether caused by rollback or by an accidental alias,
+form one derivation class with one output. Let
+$\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(u,q)$ and
+$\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(u,q)$ bound, over adversaries
+with at most $q$ distinct queries per key,
+\[
+ \bigl|\Pr[A\Rightarrow1\wedge\neg\mathsf{Coll}\mid b=1]
+  -\Pr[A\Rightarrow1\wedge\neg\mathsf{Coll}\mid b=0]\bigr|
+\]
+in the old-input and the fresh-input game, and write
+$\varepsilon_{\mathrm{rext}}$ for either when the side is clear. Under
+HMAC-PRF and HASH (\cref{ass:symmetric}),
+\[
+\begin{aligned}
+ \varepsilon_{\mathrm{rext}}^{\mathrm{old}}(u,q)&\leq
+  \varepsilon_{\mathrm{prf}}(u,q+1)+\varepsilon_{\mathrm{prf}}(uq,2),\\
+ \varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(u,q)&\leq
+  \varepsilon_{\mathrm{prf}}(u,2q)+\varepsilon_{\mathrm{prf}}(uq,2),
+\end{aligned}
+\]
+and $\Pr[\mathsf{Coll}]\leq\varepsilon_{\mathrm{hash}}$ in either world of
+either game. The real-or-random advantage of either game is therefore at most
+$\varepsilon_{\mathrm{rext}}+\varepsilon_{\mathrm{hash}}$.
+\end{lemma}
+
+\begin{proof}
+Two facts are used throughout. First, $\operatorname{AAD}$ frames each field
+with its length, so distinct $(B,e)$ give distinct SHA-384 inputs for $X$.
+Second, $F(K,m)=\operatorname{SHA384}((\bar K\oplus opad)\concat
+\operatorname{SHA384}((\bar K\oplus ipad)\concat m))$, where $\bar K$ is $K$
+followed by 96 zero bytes for a 32-byte commitment key. If $K\neq K'$, the two outer inputs differ in their
+first block; if $K=K'$ and $m\neq m'$, either the two inner inputs collide or
+the two outer inputs differ in their last 48 bytes. So $F(K,m)=F(K',m')$ with
+$(K,m)\neq(K',m')$ gives a SHA-384 collision, and so does $\mathsf{Coll}$ in
+either game. Every value $\mathsf{Coll}$ compares is computed with SHA-384 from
+the queries: under the adversary's $H$ in the old-input game, and from its
+$(B,e,Q)$ in the fresh-input game. A collision finder that runs the adversary
+against either world, sampling that world's uniform functions lazily, outputs a
+collision whenever $\mathsf{Coll}$ occurs, so
+$\Pr[\mathsf{Coll}]\leq\varepsilon_{\mathrm{hash}}$ in either world. Each game
+below is measured by $\Pr[A\Rightarrow1\wedge\neg\mathsf{Coll}]$, and every
+reduction below computes $\mathsf{Coll}$ in the same way and outputs 1 only
+when it does not occur.
+
+\emph{Old input.} $G_0$ is the world $b=1$. In $G_1$ each
+$F(Q^{(i)},\cdot)$ is replaced by an independent uniform function $\rho'_i$.
+The reduction answers a query $(i,H)$ with its $i$th oracle at
+$\ell_1\concat X$ for $C_Q$ and at $\ell_3\concat C_H$ for $T_Q$. It computes
+$C_H$, $T_H=F(H,\ell_4\concat C_Q)$, $P$ and both outputs itself, because it
+knows $H$. Each key receives at most $q+1$ distinct queries: one at
+$\ell_1\concat X$, since $X$ is fixed in this game, and one per distinct
+$C_H$. The difference is at most $\varepsilon_{\mathrm{prf}}(u,q+1)$. In
+$G_2$, $T_Q$ is an independent uniform value for each distinct $(i,H)$, in
+place of $\rho'_i(\ell_3\concat C_H)$. Outside $\mathsf{Coll}$ distinct $H$
+give distinct $C_H$, and every point $\ell_3\concat C_H$ differs from
+$\ell_1\concat X$ because $\ell_1\neq\ell_3$ have equal length, so $G_1$ and
+$G_2$ are identical outside $\mathsf{Coll}$ and the measured difference is
+zero. In $G_2$, $T_Q$ is independent of $C_Q$, of $T_H$ and of every other
+value of the game, so the key $P=T_Q\oplus T_H$ of each distinct $(i,H)$ is
+uniform, independent of the keys of the other distinct queries and used only
+for $R_{e+1}$ and $Q_{e+1}$. In $G_3$ the two HMACs under each such key are
+replaced by a uniform function. The reduction gives each distinct query its
+own user of the multi-user game and never needs $P$; there are at most $uq$
+users with two queries each, so the difference is at most
+$\varepsilon_{\mathrm{prf}}(uq,2)$. $G_3$ answers each distinct $(i,H)$ with
+64 independent uniform bytes and equal queries equally: it is the world $b=0$.
+
+\emph{Fresh input.} In $G_1$ each $F(H^{(i)},\cdot)$ is replaced by
+$\rho'_i$. The reduction computes $X$ and $C_Q$ from $(B,e,Q)$, queries its
+$i$th oracle at $\ell_2\concat X$ for $C_H$ and at $\ell_4\concat C_Q$ for
+$T_H$, and computes $T_Q=F(Q,\ell_3\concat C_H)$, $P$ and both outputs
+itself, because it knows $Q$. Each key receives at most $q$ distinct queries
+at the first label and at most $q$ at the second, so the difference is at
+most $\varepsilon_{\mathrm{prf}}(u,2q)$. In $G_2$, $T_H$ is an independent
+uniform value for each distinct $(i,B,e,Q)$. Outside $\mathsf{Coll}$ distinct
+$(B,e)$ give distinct $X$, so distinct $(B,e,Q)$ give distinct $(Q,X)$ and
+then distinct $C_Q$; $\ell_2\neq\ell_4$ have equal length, so $G_1$ and $G_2$
+are identical outside $\mathsf{Coll}$. The key $P$ of each distinct query is
+then uniform and independent, and $G_3$ replaces the HMACs under these at
+most $uq$ keys at cost $\varepsilon_{\mathrm{prf}}(uq,2)$ and is the world
+$b=0$.
+
+Summing the hops bounds the measured difference. The two worlds differ on
+$A\Rightarrow1\wedge\mathsf{Coll}$ by at most the larger probability of
+$\mathsf{Coll}$, hence by at most $\varepsilon_{\mathrm{hash}}$.
+\end{proof}
+
+Both games are real-or-random over every query that shares a hidden key.
+They replace at once the outputs of all derivation classes that combine one
+hidden input with any other input, so a reduction never guesses which class
+the endpoints later activate. Freshness conditions for
+commitment and peer-origin claims and for locally cached expected inbound
+tags are stated by \cref{ass:confirmation}, \cref{lem:rekey-confirm} and
+\cref{thm:rekey}; they are not part of this primitive game.
+Because both games return the whole output, a reduction may disclose either
+half of a replaced output to the protocol adversary. In the ideal game
+$R_{e+1}$ and $Q_{e+1}$ are independent uniform halves, so a disclosed
+$Q_{e+1}$ carries no information about $R_{e+1}$, and conversely. A record or
+confirmation claim under $R_{e+1}$ therefore needs $R_{e+1}$ and its direct
+copies hidden but not $Q_{e+1}$; a later transition that uses $Q_{e+1}$ as
+its hidden input needs $Q_{e+1}$ and its direct copies hidden but not
+$R_{e+1}$.
+
+\begin{remark}[Commitments and cross-binding]\label{rem:rekey-binding}
+The proof needs neither commitment hidden: a reduction that also discloses
+$C_Q$ in the old-input game, or $C_H$ in the fresh-input game, keeps every
+bound, because $T_Q$, respectively $T_H$, stays an unqueried point of the
+replaced function. The values equivalent to the output are $T_Q$, $T_H$ and
+$P_e$. The cross-binding is what makes the old-input game hold. A separable
+share, $P=F(Q,\ell_3\concat X)\oplus F(H,\ell_4\concat X)$, gives two
+candidates of one epoch that share $Q$ keys differing by
+$F(H,\ell_4\concat X)\oplus F(H',\ell_4\concat X)$, which anyone holding both
+rekey inputs computes: the game would then need a related-key premise on
+$F(P,\cdot)$, and one candidate's $P$ would give the other's. Placing $H$
+itself in the message of $T_Q$ would remove $\mathsf{Coll}$ from the
+old-input game but would put a secret key into a SHA-384 message block; the
+commitments keep every secret in the key position of its own HMACs. The
+games use $\ell_1\neq\ell_3$ and $\ell_2\neq\ell_4$ at equal length; the
+distinctness of $\ell_1,\ell_3$ from $\ell_2,\ell_4$ is not needed by them,
+whose keys are independent, but keeps $P_e$ uniform when $Q_e=H_e$, where
+$\ell_1=\ell_2$ and $\ell_3=\ell_4$ would make $P_e=0$.
+$\varepsilon_{\mathrm{hash}}$ is of birthday type: generic search with $N$
+evaluations of SHA-384 finds a collision with probability about
+$N(N-1)\,2^{-385}$. A guess of a 32-byte confirmation succeeds with probability $2^{-256}$ per independent try in the ideal game.
+\end{remark}
+
+\begin{lemma}[One collision charge per continuation]\label{lem:rekey-coll}
+Fix one complete continuation of a selected claim: its anchor or route, its
+bridge, its hops of \cref{lem:rekey-combiner} and its terminal EXPAND, CHAIN,
+CONF and primitive hops. Let its collision event $\mathsf{Coll}$ be the union
+of the HASH events the continuation charges outside the bridge of
+\cref{lem:record-export}, which compare public binding and context hashes,
+and of the collision event of \cref{lem:rekey-combiner} of each of its REKEY
+hops, evaluated on that hop's queries. If every game of the continuation is
+measured outside $\mathsf{Coll}$, each REKEY hop costs its
+$\varepsilon_{\mathrm{rext}}$, each HASH step whose event lies in
+$\mathsf{Coll}$ costs nothing, every other hop costs its own advantage, and
+the continuation pays one $\varepsilon_{\mathrm{hash}}$ for $\mathsf{Coll}$.
+\end{lemma}
+
+\begin{proof}
+$\mathsf{Coll}$ compares only SHA-384 and HMAC-SHA384 values computed from
+public data or under keys that no hop of the continuation replaces: $X$ from
+the public binding and epoch; at an old-input hop, the commitment $C_H$ under
+a rekey input that the continuation computes concretely and submits as a
+query; at the fresh-input hop of a transition anchor, the commitment $C_Q$
+under the carried secret of each endpoint, which does not descend from the
+anchor and stays concrete. Every hop replaces only a value descending from the
+anchor: the anchor's root or rekey input, a carried half on the spine, a
+replaced output, a directional seed, a chain step or a message key. So each
+hop's reduction, which holds every value it does not replace, computes
+$\mathsf{Coll}$ and outputs 1 only when its payoff holds and $\mathsf{Coll}$
+does not; the bridge hop's payoff is computed by the continuation, which
+obtains every other consumed export through its oracle. Each hop then costs
+its advantage on the payoff restricted to $\neg\mathsf{Coll}$. For a REKEY hop
+the reduction's queries are the hop's derivations, so the collision event of
+\cref{lem:rekey-combiner} lies inside $\mathsf{Coll}$, the reduction's output
+1 already excludes it, and $\varepsilon_{\mathrm{rext}}$ bounds the step. A
+HASH step whose event lies in $\mathsf{Coll}$ is identical on both sides
+outside it. The last game has its ideal property outside $\mathsf{Coll}$: an
+event claim keeps its final probability bound, and a real-or-random or
+left-or-right claim has a challenge bit independent of the trace on which
+$\mathsf{Coll}$ is evaluated; flipping the adversary's output changes neither
+$\mathsf{Coll}$ nor any hop's bound, so the one-sided bound below also gives
+the two-sided one. So the hops bound the claim's measure in the
+first game, the real experiment, restricted to $\neg\mathsf{Coll}$, and the
+unrestricted measure exceeds it by at most $\Pr[\mathsf{Coll}]$ there. In the
+real experiment $\mathsf{Coll}$ is a SHA-384 collision among values that a
+collision finder running that experiment computes, so it has probability at
+most $\varepsilon_{\mathrm{hash}}$, paid once.
+\end{proof}
+
+\begin{assumption}[Confirmation PRF]\label{ass:confirmation}
+For a uniform hidden epoch root, replace its Extract output using
+\cref{lem:extract32}. The subsequent one-block Expand of
+\cref{ass:symmetric} covers every exact byte-string input used with that
+root in one multi-user PRF game. The directional-chain inputs are the
+raw ASCII direction label followed by the big-endian epoch; confirmation
+inputs use their specified AAD framing. The winning event concerns confirmation
+origin, but the designated oracle answers directional outputs as permitted
+sibling queries. For one predeclared selected raw derivation class and
+confirmation tuple, its root is the designated primitive user. A source-family
+witness or route anchor is additional reduction metadata for the route that hides
+an input; it is not part of the raw cryptographic class. The origin log records
+a tag whenever honest peer state in any alias of that raw class issues that
+outbound tag for the exact class, binding, epoch, attempt and direction.
+Computing an expected inbound tag locally, including candidate
+scanning, is not an origin witness; a cached retransmission refers to the same
+issued entry. Non-target classes are simulated locally with every allowed
+root, issued tag and adaptive exposure. An accepted tag absent from the
+selected user's issued-output log is the terminal confirmation forgery event
+only when the locally cached expected inbound tag for that tuple, in every
+alias of the raw class, was not otherwise exposed before honest peer issuance.
+Exposure of that cached unissued tag makes the target inadmissible rather than
+a guess. The event includes transfer from an auxiliary raw class when accidental equality of
+epoch roots makes that tag verify. Cross-user equality and transfer are
+therefore inside the stated multi-user CONF experiment, not a separate
+epoch-root collision event. Distinct Session source families whose exported
+$H_e$ bytes coincide with the same other raw inputs are aliases of one class.
+A tag issued by one such alias is in that class's origin log; distinguishing
+those sources requires a separate source-export collision bound.
+The SPEC states that a reflected, altered or other-attempt confirmation
+matches, and that crossed handshakes give equal confirmation tags, only with
+probability about $2^{-256}$ for ideal outputs, with the advantage against
+its premises added for HMAC-SHA384. The CONF and guessing terms above bound
+those events: the framing makes the inputs distinct, but distinct inputs to
+one PRF key are not literally guaranteed distinct outputs.
+When one received tuple is scanned
+across responder candidates, the encoded input is identical and the candidate
+epoch-root keys, not the input, separate those comparisons.
+An unqueried input here is one whose tag the selected user did not issue and
+which was not otherwise exposed for that selected tuple; ordinary comparisons
+retain their real results. A reflected tag uses the wrong direction. Let
+$q_v$ be a deterministic cap fixed before execution on comparisons against
+selected verifiers, so one frame checked against four candidates may
+contribute four comparisons across their selected-class games. It is not the
+expected number of comparisons in an execution that stops after success. Add
+$q_v/2^{256}$ for guesses of unexposed tags.
+Repeated derivation classes are one primitive user, include all aliases and use
+one consistent log. Adaptive selection from a finite predeclared target
+population sums every raw class/tuple and route witness's complete source
+or anchor, root, CONF and guessing continuation; the
+four-entry live table is not a lifetime cap.
+The separate directional EXPAND term in the secrecy ledger is conservative;
+a joint full-domain PRF reduction may merge it with CONF rather than charge
+both.
+\end{assumption}
+
+\subsection{Transition invariants}
+
+The abstract transition state contains the active send and receive epochs,
+the current carried secret, at most one initiator attempt, at most four
+responder candidates, at most one responder commitment, the receive grace
+counter and the monotone initiator attempt counter.
+
+\begin{definition}[Rekey invariant $\mathsf{KSTATE}$]
+Every reachable state satisfies:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item only the original Channel initiator stages rekey; it has at most one
+  staged attempt and its attempt number strictly increases and never resets;
+\item the fresh Session has the same role and binding and is consumed once;
+  a refusal that promises not to consume leaves it with the caller;
+\item candidates do not change active state, and the bounded candidate table
+  destroys an evicted candidate and its secrets;
+\item a responder commits only to a confirmation that verifies under one
+  candidate; a strictly higher attempt number whose tag verifies under a held
+  candidate may supersede an earlier unpromoted commitment, but an unmatched
+  value or a lower or equal attempt may not;
+\item the initiator activates only after verifying the reply for its own
+  staged root and attempt; the responder promotes receive state only after an
+  authenticated first record under its committed root and activates send state
+  only in the specified order;
+\item abort is available only before the transition reaches a state that the
+  procedure makes irreversible; no active direction rolls back; and
+\item when the first local direction enters $e+1$, $Q_e$ is erased and
+  $Q_{e+1}$ becomes authoritative.
+\end{enumerate}
+\end{definition}
+
+The invariant is proved by induction over the methods in SPEC section 11.
+Staging establishes items (i)--(iii). Verification is the only transition to
+a commitment and establishes (iv). Activation guards and authenticated Open
+establish (v). Abort and promotion guards preserve (vi). The first local
+entry into $e+1$, the initiator's \texttt{ActivateRekey} or the responder's
+receive promotion, performs (vii). Item (vii) makes
+within-epoch forward secrecy hold in every epoch: an endpoint compromised
+during epoch $e$ holds $Q_e$ but no carried half that determines $R_e$. The argument is independent of the number of epochs and
+attempts; counter exhaustion terminates staging rather than wrapping it.
+The bounded \texttt{rekeyprocedure.pv} model exercises one epoch and three
+attempts under adversarial scheduling as supporting evidence, not as the
+induction itself.
+
+\subsection{Rekey results}
+
+Let $\kappa$ identify one exact raw staging/derivation class, binding, epoch
+and attempt. For an old-input route, $a$ is a predeclared anchor of the
+Channel theorem for epoch $e$ of the owning life that is eligible with $Q_e$
+and its direct copies also hidden through the terminal event. For a
+fresh-input route, $s$ is the predeclared core family and witness whose
+consumed rekey input is the fresh input of $\kappa$. Let
+${\sf OldRoute}(\kappa,a)=B_{\mathrm{epoch}}(e,t,a)$ of the Channel theorem,
+for an epoch-$e$ target $t$ of the owning life with $a\in\mathcal A(t)$:
+the loss of making $Q_e$ uniform. Every such $t$ gives the same value:
+$B_{\mathrm{epoch}}(e,t,a)$ depends on $t$ only through the caps $c_j$ of
+the owning life's Channel and, for an initial anchor, through
+$\varepsilon_{\mathrm{init}}(t,p_{init})$, whose plain or Link form and,
+for Link, LinkRoot family and salt class a live target takes from the
+owning life. Define
+\begin{align*}
+B_{\mathrm{rekey\mbox{-}root}}(\kappa,a,old)
+ &={\sf OldRoute}(\kappa,a)
+   +\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(e)
+   +\varepsilon_{\mathrm{expand}}(\kappa,old),\\
+B_{\mathrm{rekey\mbox{-}root}}(\kappa,s,fresh)
+ &=\varepsilon_{\mathrm{root}}(s)
+   +\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(e)\\
+ &\quad+\varepsilon_{\mathrm{expand}}(\kappa,fresh)
+   +\varepsilon_{\mathrm{hash}}(\kappa,fresh).
+\end{align*}
+Here $\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(e)=
+\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(2,c_e)$ and
+$\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(e)=
+\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(1,2)$, as in the Channel theorem,
+both measured outside the route's collision event $\mathsf{Coll}$ of
+\cref{lem:rekey-coll}. Each route charges $\mathsf{Coll}$ once.
+$\varepsilon_{\mathrm{hash}}(\kappa,fresh)$ is that charge for a fresh-input
+route: it covers the context and commitment collisions of the derivation of
+$\kappa$ and the public binding collisions of the route. An old-input route
+pays it through the HASH term inside ${\sf OldRoute}(\kappa,a)$, that of
+$\varepsilon_{\mathrm{init}}$ or of the transition anchor, whose event then
+also contains the commitment collisions of $\kappa$'s derivation; it adds no
+HASH term of its own. The bounds of \cref{lem:rekey-combiner} exclude
+$\mathsf{Coll}$, so no collision is charged twice.
+For terminal confirmation origin, define
+\begin{align*}
+B_{\mathrm{confirm}}(\kappa,a,old)
+ &=B_{\mathrm{rekey\mbox{-}root}}(\kappa,a,old)
+   +\varepsilon_{\mathrm{conf}}(\kappa,a,old)\\
+ &\quad+q_v(\kappa,a,old)2^{-256},\\
+B_{\mathrm{confirm}}(\kappa,s,fresh)
+ &=B_{\mathrm{rekey\mbox{-}root}}(\kappa,s,fresh)
+   +\varepsilon_{\mathrm{conf}}(\kappa,s,fresh)\\
+ &\quad+q_v(\kappa,s,fresh)2^{-256}.
+\end{align*}
+The class $\kappa$ is the single selection of the confirmation target; the
+route to $Q_e$ selects only its anchor. Adaptive class, anchor or source
+selection sums these complete continuations over the finite predeclared
+population. No EXPAND, HASH, CONF or guessing endpoint is shared without an
+explicit joint game; \cref{lem:rekey-coll} is that game for the collision
+events within one continuation, never across continuations.
+
+\begin{lemma}[Strongest-input rekey descendants]\label{lem:rekey-root}
+At derivation, a game precommitted to one route pays the corresponding
+$B_{\mathrm{rekey\mbox{-}root}}$ value above. If adaptive reveals choose the
+surviving route, partition final traces and sum the complete route values.
+The pair $(R_{e+1},Q_{e+1})$ is consistently
+replaced before its first observable descendant, provided a certified
+sufficient input and every direct copy determining it remain hidden
+through the selected terminal use. A claim under one half needs that half
+and its direct copies hidden; revealing the other half leaves it intact.
+This is not a public leaf challenge:
+Channel has no application exporter for rekey material, unused message keys
+are CHAIN descendants and confirmation tags have a live verification
+interface. A later-record challenge invokes the complete Channel theorem for
+that epoch, including directional expansion, CHAIN,
+AEAD and target-key IV terms.
+If both $Q_e$ and $H_e$ are disclosed before
+derivation, the adversary computes the next material. A later-record test
+is admissible only while at least one sufficient input and every direct
+determining copy remain hidden, together with $R_{e+1}$ and its direct
+copies, through the final guess; revealing the retained sibling $Q_{e+1}$
+does not make it stale. Disclosure that invalidates those premises makes
+the target stale. The later-record result is the applicable complete
+$B_{\mathrm{record}}(t,a)$ Channel summand with $B_{\mathrm{epoch}}(e,t,a)$
+instantiated by this transition and any later old-input steps. It is not
+this display alone, and this internal term is not added a second time.
+\end{lemma}
+
+\begin{proof}
+Fix the class, anchor or source family and the old-input or fresh-input
+partition before embedding. The real-or-random game of
+\cref{lem:rekey-combiner} answers every
+class that shares the hidden input with its real output or with 64 uniform
+bytes; the reduction holds both halves, computes every confirmation, chain,
+record and carried-secret descendant from them and answers reveals of either
+half. Then apply EXPAND to descendants. Every game is measured outside the
+route's collision event, which contains the context, commitment and public
+binding collisions and which every reduction of the route computes
+(\cref{lem:rekey-coll}). Each partition carries its own EXPAND endpoint and
+its own collision charge; no post-reveal minimum or shared terminal loss is
+used.
+\end{proof}
+
+\begin{lemma}[Confirmation binding]\label{lem:rekey-confirm}
+Outside the applicable complete $B_{\mathrm{confirm}}$ sum, a confirmation
+accepted for $(B,e+1,a,d)$ was computed by a holder of the same staged root and
+issued as peer output for that raw derivation class and tuple. This terminal
+claim requires that no locally cached expected inbound tag for the tuple or an
+alias was exposed before honest peer issuance; it does not require a later
+application record. Crossed handshakes in
+different raw derivation classes cannot confirm each other, even though both
+propose epoch $e+1$. Handshakes with identical raw inputs are aliases and are
+not distinguished without a separate source-export collision bound.
+\end{lemma}
+
+\begin{proof}
+Use the route-specific staged-root game from \cref{lem:rekey-root}. Under that
+route's own CONF game, a
+tag absent from the honest peer-output log for an unexposed framed input is
+independent. Local expected-tag calculation is not an origin witness. The
+binding, epoch, attempt and direction occupy fixed framed positions, so changing
+one of those fields or reflecting the direction asks for another PRF point.
+Altering only the transmitted tag changes neither key nor input: it succeeds
+only by matching the recomputed expected value and is the same CONF-forgery
+event. A tag transferred from any auxiliary raw class to the selected verifier,
+including through accidental epoch-root equality, is already a CONF forgery.
+An identical-input alias instead shares the selected class and origin log. The
+peer-origin conclusion additionally excludes compromise of
+any candidate still eligible to supersede the challenged commitment.
+Rollback-created or accidentally identical inputs are the same cryptographic
+candidate and use the state premise unless a separate source-export collision
+bound is supplied.
+For later-record privacy, the full-domain EXPAND game of
+\cref{ass:symmetric} already answers these confirmation siblings under the
+same epoch-root oracle. CONF is its origin-aware specialization, adding the
+peer-output log and guessing accounting used by this lemma; a theorem that
+charges both interfaces is conservative.
+\end{proof}
+
+\begin{theorem}[Rekey transition safety]\label{thm:rekey}
+Under \cref{lem:rekey-root,lem:rekey-confirm}, $\mathsf{KSTATE}$ and the
+Channel theorem:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item initiator activation implies that, when the accepted reply was
+  produced, the responder had committed to the same binding, epoch, attempt
+  and root, provided every candidate eligible to produce or supersede that
+  commitment remained uncompromised; an unpromoted commitment may later be
+  superseded;
+\item responder receive promotion implies an authenticated record under that
+  commitment;
+\item superseding a live unpromoted commitment requires a valid tag, under a
+  held candidate, for a strictly higher attempt number, not merely a high
+  attempt number, and is impossible after the state forbids it;
+\item the first entry into the next epoch destroys the old carried secret.
+  The $e=0$ base uses the reserved-export bridge for $R_0$ and the joint
+  initial EXPAND game for its directional seeds and $Q_0$. For a later
+  target, fix the predeclared eligible anchor of the Channel theorem. An
+  initial anchor uses the old-input hybrid at every transition. A
+  transition anchor $(k,s)$ keeps every value that does not descend from
+  $s$ concrete, uses the fresh-input hybrid at $k$ and the old-input hybrid
+  at every later transition through the target. Each old-input hop
+  replaces together every class whose carried input descends from the
+  anchor, and only the spine's carried half becomes the next input. By the
+  cross-binding of \cref{lem:rekey-combiner}, the classes that share one
+  carried input, one per rekey input, receive independent outputs outside the
+  collision event, so a revealed candidate gives nothing about another.
+  Revealing an intermediate root $R_j$ with $0<j<e$, the target epoch's
+  retained sibling $Q_e$ or an output off the spine leaves the target
+  eligible; revealing a carried half between the anchor and the target
+  epoch, or one that either endpoint has used as an input below $e$, does
+  not. EXPAND
+  and CHAIN then protect the target descendants. Induction gives exactly
+  the $B_{\mathrm{epoch}}(e,t,a)$ recurrence. Adaptive anchor selection
+  sums each anchor's complete Channel or key-recovery continuation. Thus a
+  later carried-secret compromise, including compromise of $Q_e$ together
+  with the current chains during epoch $e$, does not defeat an earlier
+  record-plaintext or exact-used-message-key claim, with its complete
+  Channel/export and per-epoch losses. It makes no standalone
+  raw-old-root real-or-random or exact-recovery claim; and
+\item partial send/receive promotion never authorizes rollback or activation
+  of an unrelated candidate.
+\end{enumerate}
+Each confirmation-origin statement predeclares the raw class and confirmation
+tuple $\kappa$ before the class has an observable descendant. Its fresh-input
+subgame separately predeclares source-family witness $s$ before that family has
+an observable descendant; its old-input subgame separately predeclares the anchor $a$
+before that anchor's relevant descendant. Adaptive selection costs the sum of the complete
+$B_{\mathrm{confirm}}$ values. The four simultaneously retained candidates
+are a state bound, not a lifetime target-population bound. The target is
+admissible only while its locally cached expected inbound tag, across all
+aliases, was not disclosed before honest peer issuance.
+\end{theorem}
+
+\paragraph{Candidate compromise.}
+A $\mathsf{RevealCandidate}$ call returns its root, both
+chains, next rekey secret and with them the ability to compute every
+confirmation tag for that candidate.
+It may commit an abandoned candidate or supersede with a high attempt while
+the state still permits superseding. The theorem makes no claim after that
+state compromise.
+
+\paragraph{Conditional liveness.}
+Rekey completes only if a matching candidate remains, both endpoints continue
+taking steps, the application retransmits as specified, and the confirmation
+and reply plus an authenticated new-epoch record in each direction are
+eventually delivered before timeout or eviction. Loss of more than
+\texttt{MaxSkip} of the first records of the new epoch when the first is not
+retransmitted unchanged, attempt exhaustion, permanent loss or an application
+that omits retransmission may prevent completion without violating
+\cref{thm:rekey}.

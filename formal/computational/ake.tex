@@ -1,0 +1,201 @@
+% SPDX-License-Identifier: Apache-2.0
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+\fi
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,array,longtable}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage[nameinlink,noabbrev]{cleveref}
+\usepackage{microtype}
+\setlength{\emergencystretch}{2em}
+\hypersetup{
+  hidelinks,
+  pdftitle={Conditional Security Analysis of ake-pq-v1},
+  pdfauthor={The ake project maintainers},
+  pdfsubject={Project technical note on the ake-pq-v1 handshake, record stack and statement signatures}
+}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{assumption}{Assumption}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\ake}{\textsf{ake}}
+\newcommand{\Adv}{\operatorname{Adv}}
+\newcommand{\HKDF}{\operatorname{HKDF}}
+\newcommand{\Extract}{\operatorname{HKDF\mbox{-}Extract}}
+\newcommand{\Expand}{\operatorname{HKDF\mbox{-}Expand}}
+\newcommand{\XDH}{\operatorname{X25519}}
+\newcommand{\RO}{\mathcal{F}}
+\newcommand{\negl}{\operatorname{negl}}
+\newcommand{\concat}{\mathbin{\|}}
+\newcommand{\sid}{\mathsf{sid}}
+\newcommand{\KeyFresh}{\mathsf{KeyFresh}}
+\newcommand{\SigFresh}{\mathsf{SigFresh}}
+\newcommand{\PrekeyFresh}{\mathsf{PrekeyFresh}}
+\newcommand{\Reveal}{\mathsf{Reveal}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{Conditional Security Analysis of \textsf{ake-pq-v1}}
+\author{The \ake{} project maintainers}
+\date{Project technical note, November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This note records the project's conditional security analysis for the core
+handshake, optional record stack and optional forward-secure statement
+signatures implemented by \ake{}. The handshake
+construction combines four X25519
+Diffie--Hellman values, a one-time ML-KEM-1024 shared secret, composite
+ML-DSA-87 and Ed25519 authentication, HKDF-SHA384 and AES-256-GCM. We present
+conditional arguments for hidden-root leaf security, first-record
+confidentiality and integrity, initiator authentication, responder
+confirmation, injective agreement under durable one-time consumption,
+exporter separation and harvest-now-decrypt-later confidentiality. The
+classical routes are analyzed in the random-oracle model for the core key
+derivation, where they reduce to a two-sided strong Diffie--Hellman assumption
+on X25519. A separate concrete-HKDF bound assumes pseudorandomness of the
+first compression of a four-word X25519 vector and specifies the subsequent
+compression and expansion losses. Content origin relies on a surviving
+signature component and collision resistance of the RFC~10073 representative.
+The post-quantum
+route and harvest-now-decrypt-later confidentiality are proved for the
+concrete fixed-zero-salt HKDF, without random oracles, from ML-KEM
+security, a PRF assumption stated for this layout on the SHA-384
+compression function keyed through its message block, and the core's
+signature, hash and symmetric assumptions.
+For hidden 32-byte record and Link roots, we derive pseudorandomness of the
+48-byte extracted key from a fixed inner compression assumption at the
+public pad state and the same outer compression assumption as the handshake.
+We then compose the consumed record export with the directional symmetric
+ratchet and rekey construction, give a refinement argument for Driver, and
+combine cryptographic separation with state safety and adoption consistency
+for Link. Unbounded convergence of the complete Link is not proved here: it
+is a distributed-state property for which the specification records a bounded
+temporal abstraction, tests and seeded schedule search.
+For rollback we conditionally reduce each selected Link-base gap to two
+rollback-aware core switches, two exporter hops and an explicit ideal-center
+freshness-mask coupling term; the switches and a general bound for that term
+are protocol-specific premises. The general
+fork/reveal simulations and the implementation refinement remain open.
+The separate statement-signature argument relies on an exact evolving-PRG and
+selected-XMSS unforgeability premise plus a linearizable, rollback-resistant
+storage and erasure discipline; it makes no trusted-time claim.
+\end{abstract}
+
+\paragraph{Status and target.}
+These \TeX{} sources are the canonical computational argument; the PDF is
+their derived rendering. The note is co-versioned with the exact source tree
+that contains it. It remains
+provisional for every release before stable \texttt{v1.0.0}. Published proof
+evidence must identify the release and hash its source archive and required
+documents. It is a project-maintained engineering artifact, not a publication
+submission, peer-reviewed result, independent cryptographic review, security
+audit or FIPS validation. A change to the suite, wire encoding, signed inputs,
+transcript or key schedule creates a different proof target.
+
+\begin{samepage}
+The following is an example template, not evidence for a build. A release
+publishes a populated, detached record beside the source archive and PDF;
+the \texttt{source-archive} field hashes the final archive bytes and
+\texttt{note} hashes the final PDF bytes. The populated record is not embedded
+in either artifact it hashes:
+\begin{quote}\small\ttfamily
+release: RELEASE-ID\\
+source-archive: sha256:\ldots\\
+note: sha256:\ldots\\
+spec: sha256:\ldots\\
+core-kat: sha256:\ldots\\
+models: sha256:\ldots\\
+games: sha256:\ldots\\
+temporal: sha256:\ldots
+\end{quote}
+\end{samepage}
+
+\begin{center}
+\fbox{\begin{minipage}{.92\linewidth}\small
+\textbf{Non-normative residual-assumption map.}
+Composite authentication requires \cref{ass:hybrid-euf,lem:hybrid-euf}. The
+independent X25519 keys on all four classical routes reduce to SDH-X25519 in
+the core-KDF random-oracle model
+(\cref{def:rom,lem:identity-dh-rom,lem:gdh-rom}). The alternative concrete
+bound of \cref{lem:classical-vector,cor:concrete-root} assumes the two-sided
+X25519 vector and secret-state compression gaps of \cref{ass:vector}, outer
+DPRF-2 and core EXPAND.
+DPRF-SHA384 supplies the $PQ$ route and the two-phase HNDL claim for the
+concrete HKDF (Assumption~\ref{ass:dprf}; Lemma~\ref{lem:pq-route-std}), in
+its classical form and in its post-quantum form, in which only the keyed
+function is queried, classically, and the public compression function is
+evaluated without restriction, also coherently. Its outer step is an exact
+one-point truncation of the padded swapped-compression premise of
+\cite{backendal2023}; the inner step requires the same kind of premise with
+ake's 128-bit length field encoding a 2304-bit message length. Classical
+ideal-cipher diagnostics are given for both layouts; concrete and
+post-quantum security of both restricted-key maps remain assumptions. For
+32-byte record and Link roots,
+\cref{lem:extract32} uses the canonical inner padding for 1280 bits at one
+public state and reuses the same outer step. The CHAIN lemma derives the
+evolving record key's internal backward step replacement from HMAC-PRF
+(Assumption~\ref{ass:symmetric}); exact used-key recovery also pays the GCM
+key-recovery term, and past-record privacy then pays AEAD
+(Lemma~\ref{ass:chain};
+Theorem~\ref{thm:channel}). The rekey combiner reduces to the multi-user PRF
+security of HMAC-SHA384 and to SHA-384 collision resistance
+(Lemma~\ref{lem:rekey-combiner}; Lemma~\ref{lem:rekey-root};
+Theorem~\ref{thm:rekey}); its collision term is of birthday type and is
+charged once per continuation (Lemma~\ref{lem:rekey-coll}). The
+rollback ledger sums selected-family, surviving-route Link-base gaps
+(Assumption~\ref{ass:mlink-root}); the two general fork-aware core
+switches and the unrestricted ideal-center mask coupling of
+Lemma~\ref{lem:rb-leaf} remain premises. STORE, which also bounds
+the KEM-family population used for secrecy,
+erasure, independent cryptographic randomness and $\mathsf{RSTATE}$,
+$\mathsf{KSTATE}$ and $\mathsf{LSTATE}$ are operational or inductive
+premises; the KEM correctness term remains symbolic, with FIPS~203's rate
+used only as a heuristic estimate that also assumes the specified rounding
+noise distribution, and Driver and Link rest on the refinement premise of
+Proposition~\ref{prop:driver}. None is discharged merely by the executable
+tests, the symbolic models or the mechanized games. The core theorems also
+assume that no key they cover is used for an Envelope.
+The statement service separately assumes evolving-XMSS selected-period
+security and $\mathsf{SSTATE}$ (Assumptions~\ref{ass:statement-xmss}
+and~\ref{ass:statement-state}); rollback invalidates both its single-use and
+forward-security conclusions (Proposition~\ref{prop:statement-rollback}).
+\end{minipage}}
+\end{center}
+
+\paragraph{Suite.}
+The exact target is
+\begin{quote}\small\ttfamily
+ake-pq-v1/ML-DSA-87+Ed25519-SHA512-Signed/\\
+X25519-4DH/ML-KEM-1024-OTK/\\
+HKDF-SHA384/AES-256-GCM
+\end{quote}
+
+\tableofcontents
+
+\input{definitions}
+\input{theorems}
+\input{proofs}
+\input{record}
+\input{rekey}
+\input{driverlink}
+\input{statement}
+\input{composition}
+
+\bibliographystyle{alpha}
+\bibliography{references}
+\end{document}

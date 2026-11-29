@@ -1,0 +1,190 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Chosen-record companion to core-link-rollback-pq. It begins with one
+   uniform hidden Link base, derives each life from an attacker-visible salt,
+   and lets the adversary trial arbitrary salts and records. The exact
+   challenge tuple is refused. Repeated salts and trial salts use the same
+   deterministic derivation.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto root_extract32 *;
+  crypto prf(ExpandRoot) *;
+  crypto root_extract32 *;
+  crypto prf(ExpandRoot) *;
+  crypto prf(Ratchet) *;
+  crypto int_ctxt(SealLinkRecord) *;
+  simplify;
+  crypto ind_cpa(SealLinkRecord) *;
+  success
+}
+
+type secret32_t [fixed,large].
+type extracted_key_t [fixed,large].
+define(`ROOT32_TYPE',`secret32_t')dnl
+define(`PRK48_TYPE',`extracted_key_t')dnl
+include(`assumptions/root-extract32.ocvl')
+
+type salt_t [fixed,large].
+type direction_t [fixed].
+const R2IDirection: direction_t.
+type ratchet_label_t [fixed].
+const MessageLabel: ratchet_label_t.
+type root_info_t [bounded].
+fun SaltInfo(salt_t): root_info_t [data].
+fun RecordInfo(direction_t): root_info_t [data].
+equation forall salt:salt_t, direction:direction_t;
+  SaltInfo(salt) <> RecordInfo(direction).
+proba AdvExpandRoot.
+expand PRF(
+  extracted_key_t,
+  root_info_t,
+  secret32_t,
+  ExpandRoot,
+  AdvExpandRoot
+).
+proba AdvRatchet.
+expand PRF(
+  secret32_t,
+  ratchet_label_t,
+  secret32_t,
+  Ratchet,
+  AdvRatchet
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type aad_t [bounded].
+proba AdvLinkAEADCPA.
+proba AdvLinkAEADIntegrity.
+expand AEAD_nonce(
+  secret32_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealLinkRecord,
+  OpenLinkRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvLinkAEADCPA,
+  AdvLinkAEADIntegrity
+).
+
+type record_t [bounded].
+fun Record(salt_t,nonce_t,ciphertext_t): record_t [data].
+const RecordFailure: record_t.
+equation forall salt:salt_t, nonce:nonce_t, ciphertext:ciphertext_t;
+  Record(salt,nonce,ciphertext) <> RecordFailure.
+type open_result_t [bounded].
+fun OpenSome(plaintext_t): open_result_t [data].
+const OpenNone: open_result_t.
+equation forall plaintext:plaintext_t; OpenSome(plaintext) <> OpenNone.
+
+table Challenges(salt_t,nonce_t,ciphertext_t,aad_t).
+event LinkRecordSealed(salt_t,nonce_t,ciphertext_t,aad_t).
+event LinkRecordOpened(salt_t,nonce_t,ciphertext_t,aad_t).
+
+param NLives.
+param NTrials.
+param NOrigins.
+
+query secret challenge_bit [cv_bit].
+query forall salt:salt_t, nonce:nonce_t,
+  ciphertext:ciphertext_t, aad:aad_t;
+  event(LinkRecordOpened(salt,nonce,ciphertext,aad)) ==>
+  event(LinkRecordSealed(salt,nonce,ciphertext,aad)).
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  SetupBase() :=
+    base <-R secret32_t;
+    return();
+
+    (
+      (foreach life <= NLives do
+        SealLife(m0:plaintext_t,m1:plaintext_t,aad:aad_t) :=
+          if PlaintextLength(m0) = PlaintextLength(m1) then (
+            salt <-R salt_t;
+            let base_prk = Extract32(base) in
+            let channel_root = ExpandRoot(base_prk,SaltInfo(salt)) in
+            let channel_prk = Extract32(channel_root) in
+            let chain_key = ExpandRoot(
+              channel_prk,
+              RecordInfo(R2IDirection)
+            ) in
+            let message_key = Ratchet(
+              chain_key,
+              MessageLabel
+            ) in
+            nonce <-R nonce_t;
+            let ciphertext = SealLinkRecord(
+              if_fun(challenge_bit,m0,m1),
+              aad,
+              message_key,
+              nonce
+            ) in
+            insert Challenges(salt,nonce,ciphertext,aad);
+            return(Record(salt,nonce,ciphertext))
+          ) else return(RecordFailure)
+      ) |
+      (foreach origin <= NOrigins do
+        SealOrigin(
+          salt:salt_t,plaintext:plaintext_t,aad:aad_t
+        ) :=
+          let base_prk = Extract32(base) in
+          let channel_root = ExpandRoot(base_prk,SaltInfo(salt)) in
+          let channel_prk = Extract32(channel_root) in
+          let chain_key = ExpandRoot(
+            channel_prk,
+            RecordInfo(R2IDirection)
+          ) in
+          let message_key = Ratchet(
+            chain_key,
+            MessageLabel
+          ) in
+          nonce <-R nonce_t;
+          let ciphertext = SealLinkRecord(
+            plaintext,aad,message_key,nonce
+          ) in
+          event LinkRecordSealed(salt,nonce,ciphertext,aad);
+          return(Record(salt,nonce,ciphertext))
+      ) |
+      (foreach trial <= NTrials do
+        OpenTrial(
+          salt:salt_t,
+          nonce:nonce_t,
+          ciphertext:ciphertext_t,
+          aad:aad_t
+        ) :=
+          get Challenges(=salt,=nonce,=ciphertext,=aad) in return(OpenNone)
+          else (
+            let base_prk = Extract32(base) in
+            let channel_root = ExpandRoot(base_prk,SaltInfo(salt)) in
+            let channel_prk = Extract32(channel_root) in
+            let chain_key = ExpandRoot(
+              channel_prk,
+              RecordInfo(R2IDirection)
+            ) in
+            let message_key = Ratchet(
+              chain_key,
+              MessageLabel
+            ) in
+            let PlaintextSome(plaintext:plaintext_t) = OpenLinkRecord(
+              ciphertext,
+              aad,
+              message_key,
+              nonce
+            ) in (
+              event LinkRecordOpened(salt,nonce,ciphertext,aad);
+              return(OpenSome(plaintext))
+            )
+            else return(OpenNone)
+          )
+      )
+    )

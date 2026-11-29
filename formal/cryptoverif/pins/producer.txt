@@ -1,0 +1,4 @@
+RESULT Proved indistinguishability between game 1 and game 2 up to probability #Derive * AdvExpand(time_3, 1 + NQueries) + AdvOuter(time_2, #Derive) + NUsers * AdvInner(time_1, NQueries)
+RESULT time_1 = #Derive * time(CoreExpand) + #Derive * time(OuterDPRF) + time + #Derive * time(InnerDPRF)
+RESULT time_2 = time + time(context for game 9) = #Derive * time(CoreExpand) + time
+RESULT time_3 = time + #Derive * time(CoreExpand)

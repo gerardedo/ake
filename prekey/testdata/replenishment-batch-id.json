@@ -1,0 +1,37 @@
+{
+  "description": "Identifiers of replenishment batches (SPEC.md section 16). The first record is the one-time prekey of stored-private-replenishment.3.json; the second is the same record under the identifier fedcba9876543210fedcba9876543210, with its signature unchanged, which does not verify. record_digests are the digests of the records in batch order.",
+  "cases": [
+    {
+      "name": "a batch of no records",
+      "epoch_id": "a559bb05848af9d72298cc11b79e95d7",
+      "record_digests": [],
+      "batch_id": "fb43a9e52062debbc0ffa8fd6596e5922467122f7dc8b89635de82a78568e429b321af388cf5842b0cb565fca07e2223"
+    },
+    {
+      "name": "a batch of one record",
+      "epoch_id": "a559bb05848af9d72298cc11b79e95d7",
+      "record_digests": [
+        "1daa6c830bf857f1b46fcdae6964686c95637cb2ff7b21c1768fb49df3ad47eece8f25608aae63ffc161cfaa249b1b81"
+      ],
+      "batch_id": "acc29d3f2a430b0c667cdc1c0942fde64c1c9cfda28ca6b1cf14b57687b2af76414bca9953aa536267a575bf3b8c346e"
+    },
+    {
+      "name": "a batch of two records",
+      "epoch_id": "a559bb05848af9d72298cc11b79e95d7",
+      "record_digests": [
+        "1daa6c830bf857f1b46fcdae6964686c95637cb2ff7b21c1768fb49df3ad47eece8f25608aae63ffc161cfaa249b1b81",
+        "10e7d1e4330c32173b7a650dec75515c0afa1fd4b5d77660f283a5727305b2f9416559576e67b93c030a90d4a94e0f72"
+      ],
+      "batch_id": "89c72bac0eb5e791c21427fc824c502a80165c0fc351c0ac2ce7d5a8d4187941bbdc6064c7aa493d44d9e4d11d91fef6"
+    },
+    {
+      "name": "the same two records in the other order",
+      "epoch_id": "a559bb05848af9d72298cc11b79e95d7",
+      "record_digests": [
+        "10e7d1e4330c32173b7a650dec75515c0afa1fd4b5d77660f283a5727305b2f9416559576e67b93c030a90d4a94e0f72",
+        "1daa6c830bf857f1b46fcdae6964686c95637cb2ff7b21c1768fb49df3ad47eece8f25608aae63ffc161cfaa249b1b81"
+      ],
+      "batch_id": "97e465004a9806461279d81327cc6d5df3b254acd449b1e8cc73bf07d94be33ed4261413186b91598baa45c14d67fd56"
+    }
+  ]
+}

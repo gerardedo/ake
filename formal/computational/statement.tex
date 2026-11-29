@@ -1,0 +1,246 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Forward-secure statement signatures}
+\label{sec:statement}
+
+The statement service is separate from the key exchange and record stack.  It
+uses an \ake{} identity only to certify an independently generated public
+statement key.  A statement signature is accepted only when its ML-DSA-87,
+Ed25519 and XMSS-SHA2\_10\_256 components all verify over the same canonical
+input.  The first two components are reusable; forward security comes from an
+evolving secret that supplies exactly one WOTS+ seed to each XMSS leaf.
+
+This section gives a conditional argument for public-key origin, ordinary
+statement origin, old-period unforgeability after compromise and successor
+lineage.  It does not give trusted time, non-repudiation policy, threshold
+control, rollback detection by the encoded state, or a proof that a concrete
+storage system meets the required atomicity and erasure premises.
+
+\subsection{Construction and experiment}
+
+Let $n=32$, $h=10$ and $N=2^h$.  The service uses the RFC~8391 parameter set
+XMSS-SHA2\_10\_256, OID~1~\cite{rfc8391}.  Periods $0,\ldots,N-2$ sign
+ordinary statements and period $N-1$ signs one successor authorization.  The
+Merkle tree and authentication paths are public cache state.
+
+For a secret state $S_i\in\{0,1\}^{256}$, define the exact evolving generator
+used by the implementation
+\begin{align*}
+  S_{i+1} &= \operatorname{PRF}_{S_i}(\operatorname{toByte}(0,32)),\\
+  L_i     &= \operatorname{PRF}_{S_i}(\operatorname{toByte}(1,32)).
+\end{align*}
+The RFC~8391 PRF is SHA-256 with its domain padding.  $L_i$ is the WOTS+
+master seed for leaf $i$; the 67 WOTS+ secret elements are
+$\operatorname{PRF}_{L_i}(\operatorname{toByte}(j,32))$.  The signer clears
+$L_i$, those elements and $S_i$ after deriving $S_{i+1}$ and constructing the
+signature.  This is the two-branch forward-secure generator of the original
+XMSS construction~\cite{xmss2011}, specialized to the RFC encoding.
+
+For statement-key identifier $K$, index $i$, kind $d$ and statement bytes
+$M$, all three components sign
+\[
+ I(K,i,d,M)=\mathtt{ake\mbox{-}statement\mbox{-}input\mbox{-}v1}
+   \concat K\concat \operatorname{uint32}(i)\concat d
+   \concat \operatorname{SHA384}(M).
+\]
+The key certificate binds the complete statement public key, identity,
+context, scope, generation and predecessor.  Its identifier hashes the
+canonical body, not the randomized certificate signature.  SPEC
+section~20 is normative for the byte encodings and labels.
+
+\begin{definition}[Past-period forgery game]
+\label{def:statement-game}
+The challenger generates a certified statement key and answers signing
+queries through a single monotonic state.  Every successful new operation
+advances the state before its receipt is released; exact retries return that
+receipt.  At a time chosen by the adversary, after state $S_t$ has committed,
+the challenger reveals $S_t$, the ML-DSA and Ed25519 statement seeds, the XMSS
+randomizer key and every public tree node.  The adversary wins by returning an
+accepted signature at index $j<t$ on an input not previously signed at $j$.
+The reveal condition is evaluated over the whole game.  A restored or cloned
+state is outside this game and is covered by
+\cref{prop:statement-rollback}.
+\end{definition}
+
+\begin{assumption}[Evolving-XMSS selected-period security]
+\label{ass:statement-xmss}
+For the exact generator and XMSS-SHA2\_10\_256 instantiation above, fix a
+target period $j$.  Let $\varepsilon_{\rm fsgen}(q,j+1)$ bound replacement of
+the leaf and next branches through period $j$, after which the suffix is
+derived honestly from the replacement $S_{j+1}$ and the public tree is
+recomputed.  This experiment permits the adversary to reveal any later
+$S_t$, whose suffix and public cache therefore remain consistent.  Let
+$\varepsilon_{\rm xmss\mbox{-}sel}(1,q_s,q_v)$ bound a new accepted message for
+that WOTS+/XMSS leaf after at most one signing query under it, in the following
+environment.  The reduction first fixes $j$ and supplies the public seed.  The
+selected-leaf challenger samples and retains the target secret leaf seed,
+computes its address-$j$ WOTS+/L-tree public leaf, returns only that public
+leaf, and answers at most one target signing query.  The reduction supplies
+the post-target state $S_{j+1}$, constructs every non-target leaf, and chooses
+the randomizer key.  It then constructs the exact shared Merkle root,
+authentication path and public cache before the adversary starts.  The
+adversary receives that exact XMSS public key, the cache, the randomizer key
+and $S_{j+1}$; the last value lets it derive every later $S_t$.  The reduction
+answers at most $q_s$ signing queries at non-target leaves under the same tree
+and randomizer key.  Thus the exposed suffix state, published randomizers and
+other-leaf transcripts are mutually consistent.  The quantity
+$\varepsilon_{\rm xmss\mbox{-}sel}$ includes the
+concrete SHA-256, WOTS+, L-tree and Merkle-path collision and preimage terms of
+the chosen parameter set in this view.  No reduction from those concrete
+primitives is claimed here.  The CryptoVerif statement game mechanizes only
+the fixed target leaf of this split interface: one PRF branch replacement
+followed by one-time selected-leaf unforgeability.  It idealizes the shared
+root, public seed, exposed suffix and randomizer-key consistency as that
+leaf's verification key and does not model the other-leaf signing interface.
+\end{assumption}
+
+\begin{assumption}[Statement-state discipline]
+\label{ass:statement-state}
+$\mathsf{SSTATE}$ means that one fenced authority serializes each statement
+key; publication cannot activate until the originating process has erased its
+period-zero copy; each new operation atomically replaces the state and stores
+its private receipt before releasing that receipt; exact operation retries
+return the stored receipt; retirement and discard permanently tombstone the
+key; and superseded, aborted and uncommitted secret state is irrecoverable in
+the active store, journal, replicas, snapshots and backups.  A recovery worker
+destroys an orphaned staged key instead of activating it.
+\end{assumption}
+
+\subsection{Authentication and forward security}
+
+\begin{lemma}[Certified statement-key origin]
+\label{lem:statement-cert}
+For a pinned protocol identity, context and scope, acceptance of a new statement
+certificate body implies an identity signature of that exact body, except
+with the composite-signature and SHA-512 representative-collision advantages
+of \cref{ass:hybrid-euf}.  The certificate does not by itself establish that
+the relying party pinned it before an identity compromise.
+\end{lemma}
+\begin{proof}
+The certificate verifier reconstructs the fixed label and canonical body and
+requires both signature components under the complete pinned identity.  The
+same component reduction and representative-collision hop as
+\cref{lem:hybrid-euf} applies.  The key identifier is computed only after that
+verification and binds the entire body through SHA-384 collision resistance.
+\end{proof}
+
+\begin{lemma}[Single exposed receipt per period]
+\label{lem:statement-single-use}
+Under $\mathsf{SSTATE}$, no two different committed receipts are exposed for
+one statement key and XMSS period.  An exact retry may expose the same receipt
+again.
+\end{lemma}
+\begin{proof}
+The backend allocates the index while holding the key's fenced transaction.
+Before releasing a new receipt it atomically commits the successor state and
+the operation-id mapping.  A competing operation observes the successor
+index, while an exact retry observes the mapping.  Private speculative
+receipts are not adversarial outputs.  Induction on committed transactions
+therefore gives one exposed receipt value per allocated period.  The argument
+uses $\mathsf{SSTATE}$ rather than the state's unkeyed checksum.
+\end{proof}
+
+\begin{theorem}[Past-period statement unforgeability]
+\label{thm:statement-fs}
+Fix one certified statement-key generation and a compromise after state
+$S_t$ commits.  Under $\mathsf{SSTATE}$ and
+\cref{ass:statement-xmss}, an adversary's advantage in the game of
+\cref{def:statement-game} is at most
+\[
+  \sum_{j=0}^{N-1}\left(
+    \varepsilon_{\rm fsgen}(q,j+1)
+    + \varepsilon_{\rm xmss\mbox{-}sel}(1,q_s,q_v)
+    + \varepsilon_{\rm frame}
+  \right),
+\]
+where $\varepsilon_{\rm frame}$ contains collisions in the SHA-384 statement
+digest, certificate body identifier and injective framing used to select the
+target input.  Before compromise, ordinary statement origin can additionally
+be reduced to either surviving reusable signature component; after both
+reusable seeds are revealed, the displayed bound intentionally relies only on
+the XMSS component.
+\end{theorem}
+\begin{proof}
+By \cref{lem:statement-single-use}, choose the first accepted winning
+signature at an earlier period $j<t$ that is not an exact committed receipt.
+Fix $j$ before the selected-leaf experiment and replace the branch pairs only
+through that period.  The resulting target leaf seed is independent, so its
+WOTS+ public leaf has the same distribution as the selected-leaf challenger's
+public leaf.  Give the replacement $S_{j+1}$ and all non-target material to
+that experiment, derive the suffix honestly, and construct the public tree and
+cache around the challenge leaf before giving either to the adversary.  A
+later adaptively chosen $S_t$ is derived from that same $S_{j+1}$ and therefore
+remains consistent with the published cache, while revealing no leaf seed for
+$j$.  Sum this experiment over the fixed population of at most $N$ choices.
+Equality of another statement
+with the target canonical input is either equality of all framed fields and
+its SHA-384 digest, or a collision charged to $\varepsilon_{\rm frame}$.
+Since verification requires the XMSS component, the remaining new accepted
+input wins the one-time selected-period XMSS game.  The ML-DSA and Ed25519
+statement seeds, the XMSS randomizer and the public Merkle cache may be given
+to that reduction from the start.  Signatures at every non-target leaf, under
+the same public key and randomizer key, are allowed by
+\cref{ass:statement-xmss}.  Exact retries and replays were excluded by the win
+condition and require application replay policy, not a signature forgery.
+\end{proof}
+
+\begin{theorem}[Successor lineage]
+\label{thm:statement-successor}
+Suppose a relying party has a non-rolled-back pin for generation $g$, at least
+one identity-signing component remains unexposed through certificate
+acceptance, and no predecessor evolving state at or before the reserved period
+is disclosed before the final-position transaction commits.  If the party
+accepts generation $g+1$, the accepted successor certificate body was both
+certified by the pinned identity and authorized by the predecessor's final
+XMSS position, except with the losses of \cref{lem:statement-cert}, the
+statement signature components and framing collisions.  Under
+\cref{thm:statement-fs}, compromise after that transaction commits does not
+authorize a different successor certificate body for that predecessor.  It
+does not prevent a different randomized signature witness for the body that
+was already authorized.
+\end{theorem}
+\begin{proof}
+Verification fixes the identity, context, scope, generation increment and
+predecessor identifier before it verifies the identity certificate.  It then
+verifies a kind-separated statement over that exact certificate body at
+period $N-1$.  Certificate substitution therefore breaks
+\cref{lem:statement-cert}; authorization of a new body breaks one of the three
+predecessor components or the framing hashes.  The signer advances
+past every unused ordinary period and commits $N$ in the same transaction as
+the final receipt.  A later authorization of a different body is a
+past-period forgery.
+\end{proof}
+
+\begin{proposition}[Rollback boundary]
+\label{prop:statement-rollback}
+If a snapshot containing $S_i$ is restored after period $i$ was used, two
+authorities can produce different signatures from the same WOTS+ leaf.  The
+single-use lemma and \cref{thm:statement-fs} no longer apply, even when both
+receipts carry genuine static signatures.  The unkeyed state checksum cannot
+distinguish that restore.
+\end{proposition}
+
+\subsection{Scope of the evidence}
+
+The ProVerif models check old-position origin after current-state disclosure,
+the deliberate reachability of later signing after disclosure, joint
+certificate and predecessor-signature origin for an opaque successor body
+under one fixed predecessor, and the expected rollback single-use attack in
+an ideal bounded model.  Successor field validation, uniqueness and exact
+lineage also rely on the specification, implementation and computational
+argument above.  The CryptoVerif game proves one selected-period
+correspondence up to $\Adv_{\rm FSGen}+\Adv_{\rm XMSS}$ under the interfaces
+of \cref{ass:statement-xmss}.  The bounded TLA+ model checks the
+Stage--erase--Activate order, atomic index/receipt transition, retries,
+tombstones and single use for two operations and two periods; controls admit
+orphan activation and rollback and reach the expected invariant violations.
+None is a refinement proof for the Go code or a proof about a deployment's
+storage.
+
+The result is a forward-secure signature position, not trusted dating.  A
+current signer can place an old timestamp in a new statement, and a verifier
+can replay an existing receipt.  Position and generation become application
+evidence only when the application durably enforces its own monotonic and
+authorization policy.  The software XMSS implementation is outside Go's
+validated cryptographic module and the public statement API refuses while
+FIPS 140-only enforcement is active; no SP~800-208 validation claim is
+made~\cite{sp800208}.

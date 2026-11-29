@@ -1,0 +1,919 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Reductions}
+\label{sec:proofs}
+
+For route $r$, let $P_r$ be the event that the final trace is admissible and
+$r$ is the first final surviving route in the order
+$C_1,C_2,C_3,C_4,PQ$. Let $Y^w$ be the normalized masked payoff from
+\cref{sec:games}, or the admissible bad-event indicator, in adjacent world
+$w$, and define $X_r^w=\mathbf 1[P_r]Y^w$. Inadmissible, stale and
+target-mismatch traces contribute zero. Before generation the
+reduction preselects the endpoint-pair/session-family slots required by a DH
+route, or the OTK slot before publication and honest encapsulation slot before
+initiation for the KEM route together with one of that slot's two
+family-candidate types. It also guesses the route and otherwise aborts.
+Both adjacent worlds use the same mask and partition. The adaptive
+$\Adv_{\mathsf{RootRoute}}$ is the indexed sum of
+$|\mathbb E[X_r^w]-\mathbb E[X_r^{w+1}]|$ over routes, predeclared targets and
+adjacent hops, not a retrospective executable mixture of the separately
+programmed right-hand worlds.
+Primitive multi-user advantages either include
+adaptive target selection or are multiplied by the eligible target-family
+and primitive-instance counts below. Hit-type terms are the exception:
+$\varepsilon_{\mathrm{idDH}}$, $\varepsilon_{\mathrm{gdh\mbox{-}ake}}$
+and the $PQ$ search term are sums over
+predeclared targets of selective probabilities, because targets sharing
+an embedded product share the hit event and adaptive selection does not
+absorb that sum. The last two rows are alternative terminal branches.
+At a uniform ideal endpoint the hidden bit is independent of the joint mask
+and adversary output. Because both bit experiments use the same mask, the
+centered ideal payoff has expectation zero.
+
+{\small
+\begin{longtable}{@{}L{.08\linewidth}L{.57\linewidth}L{.26\linewidth}@{}}
+\toprule
+Game & Change & Difference \\
+\midrule
+\endfirsthead
+\toprule
+Game & Change & Difference \\
+\midrule
+\endhead
+$H_0$ & Real protocol experiment & -- \\
+$H_1$ & Enforce the implementation's checked, canonical and injectively framed
+  input grammar & exact \\
+$H_2$ & Abort if distinct signed inputs map to the same RFC~10073 representative &
+  $\varepsilon_{\mathrm{hash}}$ \\
+$H_3$ & Abort if distinct framed transcript inputs have the same $TH$ &
+  $\varepsilon_{\mathrm{hash}}$ \\
+$H_4$ & Abort on the first
+  acceptance of previously unsigned domain-separated content under a fresh identity (\cref{lem:hybrid-euf}) &
+  at most $\varepsilon_{\mathrm{hyb}}$ \\
+$H_{\mathrm{otkid}}$ & Install the guard before transcript-family
+  programming and abort causally at the first repeated 128-bit ID draw among
+  honest enrollment incarnations, even if the later draw follows a family's
+  first descendant & $\varepsilon_{\mathrm{otkid}}(N_{OTK})$; covers
+  cross-incarnation family programming and agreement injectivity \\
+$H_5$ & For a $\PrekeyFresh$ challenge, replace accepted prekeys by their
+  honest signed content and linearize the OTK take & exact under STORE after
+  $H_2$--$H_4$ and the honest OTK-ID abort; no replacement for a compromised
+  unproven bundle \\
+$H_{\mathrm{eph}}$ & Abort if two distinct honest initiation slots produce
+  the same ephemeral X25519 public key &
+  $\varepsilon_{\mathrm{ephcoll}}(N_{INIT})$; covers same-$\sid$ clones
+  outside the honest-KEM population \\
+$H_{\mathrm{corr}}$ & Presample the selected honest challenge ciphertext and
+  reserve its insertion for that slot; within indexed honest key-generation
+  slots, including receiver-compatible signed-record aliases, route every
+  same-key-slot use of it, including an earlier independently equal
+  occurrence, to the challenge value from the outset, use decapsulation as each
+  non-target ciphertext class's causal representative from first use, and
+  couple receiver uses; non-compatible outsider prekeys retain ordinary encapsulation
+  outputs; restore every
+  original unprogrammed initiator-encapsulation and receiver-decapsulation
+  output after the inverse switch & adaptive loss
+  $\Delta_{\mathrm{corr}}$; each fixed-family
+  bookend costs at most $\delta_{KEM}(N_{KP})$, and the proof sums the
+  terminal payoffs over every predeclared core target, including DH-only
+  targets outside the honest KEM-pair population, without assuming disjointness; the charge
+  is independent of the surviving route and also couples same-$\sid$
+  initiator clones \\
+$H_6(r)$ & Embed and recognize the guessed honest contribution while
+  simulating other sessions through the exact assumption interface &
+  $\varepsilon_{\mathrm{idDH}}(r)$ for $C_1,C_2$;
+  $\varepsilon_{\mathrm{gdh\mbox{-}ake}}(r)$ for $C_3,C_4$ (per-target
+  sums); $2\varepsilon_{\mathrm{kem}}$ for classical $PQ$;
+  $2\varepsilon_{\mathrm{kem}}^Q$ for staged HNDL \\
+$H_7$ & Assign the target family one root before its earliest observable
+  descendant and use it consistently for $PC(h)$ & $0$ in the random-oracle model outside the per-target events of
+  \cref{lem:classical-route}, and outside $N_{FAM}g_C(q_F)$ for $PQ$;
+  $2\varepsilon_{\mathrm{dprf}}+2\varepsilon_{\mathrm{prk}}$ for $PQ$ with
+  the concrete KDF; $2\varepsilon_{\mathrm{dprf}}^Q+
+  2\varepsilon_{\mathrm{prk}}^Q$ in staged HNDL \\
+$H_8$ & Replace a directional or unused exporter leaf through one joint PRF &
+  $\varepsilon_{\mathrm{expand}}$ \\
+$H_{9R}$ & Replace a record plaintext or reject a GCM forgery &
+  $\varepsilon_{\mathrm{aead}}+\varepsilon_{\mathrm{nonce}}$ \\
+$H_{9E}$ & Separate a distinct allowed export input &
+  $\varepsilon_{\mathrm{hash}}$ beyond $H_8$, conservatively \\
+\bottomrule
+\end{longtable}
+}
+
+$H_4$ applies its origin guard to eligible, signature-fresh identities. Disclosure of the complementary signing component alone preserves the guard. The content-origin reduction generates the independent DH keys locally. In
+the two-phase HNDL route, use the post-quantum KEM, DPRF-SHA384 and
+EXPAND advantages with classical queries; component EUF-CMA and HASH remain
+classical because phase one fixed and authenticated the transcript.
+
+The complete loss ledger is
+\begin{align*}
+\Adv_{\mathsf{Commitment}}&\leq\varepsilon_{\mathrm{hash}},\\
+\Adv_{\mathsf{Prekey}},\Adv_{\mathsf{AuthI}}&\leq A_{\mathrm{auth}},\\
+\Adv_{\mathsf{RootRoute}}&\leq A_0+
+ \varepsilon_{\mathrm{ephcoll}}(N_{INIT})+
+ \varepsilon_{\mathrm{otkid}}(N_{OTK})+\Delta_{\mathrm{corr}}\nonumber\\
+ &\quad+\varepsilon_{\mathrm{idDH}}+\varepsilon_{\mathrm{gdh\mbox{-}ake}}
+ +2\varepsilon_{\mathrm{kem}}+N_{FAM}g_C(q_F),\\
+\Adv_{\mathsf{payload}}&\leq B_{\mathsf{integrity}},\\
+\Adv_{\mathsf{integrity}}&\leq B_{\mathsf{integrity}},\\
+\Adv_{\mathsf{AgreeR}}&\leq A_{\mathrm{auth}}+
+ B_{\mathsf{integrity}},\\
+\Adv_{\mathsf{AgreeR\mbox{-}inj}}&\leq A_{\mathrm{auth}}+
+ B_{\mathsf{integrity}}\quad\text{under STORE},\\
+\Adv_{\mathsf{AgreeI}}&\leq B_{\mathsf{integrity}}+
+ \varepsilon_{\mathrm{hash}},\\
+\Adv_{\mathsf{export}}&\leq B_{\mathsf{RootRoute}}+
+ \varepsilon_{\mathrm{expand}}+\varepsilon_{\mathrm{hash}}.
+\end{align*}
+Each terminal $\varepsilon_{\mathrm{expand}}$,
+$\varepsilon_{\mathrm{aead}}$ and $\varepsilon_{\mathrm{nonce}}$ is the
+family-specific sum from
+\cref{ass:symmetric}; replacing it by a smaller joint term requires a primitive
+game containing every programmed continuation and adaptive final selection.
+The second $A_{\mathrm{auth}}$ invocation in receiver agreement is
+conservative; a joint reduction may merge it with $A_0$.
+
+Starting instead from single-user primitive bounds contributes only
+\begin{align*}
+\varepsilon_{\mathrm{hyb}}&\leq
+ N_{ID}\varepsilon_{\mathrm{hyb}}^{1},&
+\varepsilon_{\mathrm{idDH}}(f,r)&\leq\varepsilon_{\mathrm{idDH}}^{1},\\
+\varepsilon_{\mathrm{gdh\mbox{-}ake}}(f,r)&\leq
+ \varepsilon_{\mathrm{gdh\mbox{-}ake}}^{1},&
+\varepsilon_{\mathrm{kem}}&\leq N_{FAM}\varepsilon_{\mathrm{kem}}^{1},\\
+\varepsilon_{\mathrm{kem}}^{Q}&\leq
+ N_{FAM}(\varepsilon_{\mathrm{kem}}^{Q})^{1},&
+\varepsilon_{\mathrm{dprf},1}&\leq
+ N_{FAM}\varepsilon_{\mathrm{dprf},1}^{1},\\
+\varepsilon_{\mathrm{dprf},2}&\leq
+ N_{FAM}N_{CLS}\varepsilon_{\mathrm{dprf},2}^{1},&
+\varepsilon_{\mathrm{prk}}&\leq
+ N_{FAM}N_{CLS}\varepsilon_{\mathrm{prk}}^{1},\\
+\varepsilon_{\mathrm{dprf},1}^{Q}&\leq
+ N_{FAM}(\varepsilon_{\mathrm{dprf},1}^{Q})^{1},&
+\varepsilon_{\mathrm{dprf},2}^{Q}&\leq
+ N_{FAM}N_{CLS}(\varepsilon_{\mathrm{dprf},2}^{Q})^{1},\\
+\varepsilon_{\mathrm{prk}}^{Q}&\leq
+ N_{FAM}N_{CLS}(\varepsilon_{\mathrm{prk}}^{Q})^{1},&
+\varepsilon_{\mathrm{expand}}&\leq N_{out}\varepsilon_{\mathrm{expand}}^{1},\\
+\varepsilon_{\mathrm{expand}}^{Q}&\leq
+ N_{out}(\varepsilon_{\mathrm{expand}}^{Q})^{1},&
+\varepsilon_{\mathrm{aead}}&\leq N_{key}\varepsilon_{\mathrm{aead}}^{1},\\
+\varepsilon_{\mathrm{aead}}^{Q}&\leq
+ N_{key}(\varepsilon_{\mathrm{aead}}^{Q})^{1}.
+\end{align*}
+Here $N_{out}$ and $N_{key}$ count instances across the summed
+family-specific terminal continuations; the quantum variants use the HNDL
+family population. Thus these factors implement the terminal sums rather than
+treating distinct programmed endpoints as one ordinary multi-user game.
+A selective DH target fixes its endpoint slots, so its single-user term
+needs no further endpoint guess. $N_{CORE}$ independently caps all eligible pairs of a core transcript
+family and selected route,
+including DH-fresh targets whose authenticated prekey inputs have no honest
+KEM pair slot. $N_{KP}$ counts eligible
+$(\text{honest key-generation slot},\text{receiver-compatible encapsulation})$
+slots, including receiver-compatible aliases. Padding each key slot $u$ to
+$E_u$ attempts gives $N_{KP}=\sum_u E_u\le N_{OTK}N_{ENC}$.
+$N_{FAM}$ selects the KEM transcript family retained
+through the inverse KEM switch and the staged HNDL target. Slots are
+indexed by correctness key slot and encapsulation ordinal even when signed
+record bytes differ.
+Each slot is a padded honest encapsulation attempt. A successful final OTK
+claim publishes at most one initiator handle; a losing concurrent claim
+scrubs its candidate Session and publishes none. Outside the charged
+ephemeral-collision event, a family created by a published honest initiation
+has that attempt as its unique witness slot; partners and clones inherit it.
+On $\mathsf{GoodCorr}$, same-key-slot, same-ciphertext slots share one secret.
+The selected target class uses $j$'s challenge
+value. Within indexed correctness key slots, every non-target ciphertext class
+uses its decapsulation value from first use, supplied by the target-key
+decapsulation oracle or a locally known honest private key. A
+receiver-compatible signed-record alias is included regardless of signature
+provenance. An initiation under an authenticated adversary-supplied prekey
+that is not receiver-compatible with an honest key slot retains its ordinary
+locally generated encapsulation output and remains outside
+$\mathsf{GoodCorr}$; the simulator assumes no private key for it. A receiver
+joins a matching signed-content family only if it already exists and inherits
+its witness; otherwise it creates an opaque receiver family at that event and
+is attributed to the least eligible same-lineage slot carrying its ciphertext,
+if one ever exists. A later identical honest initiation joins the
+earliest-created family without changing its witness, and the predeclared
+receiver candidate for that witness slot is associated with that creation for
+target counting. No earlier computation depends on a future slot's coins or
+secret. STORE realizes at most
+one such receiver family per honest receiver key slot, but
+the reduction preselects a pair slot and one of its two candidate types. The
+padded embedding population therefore reserves the published initiating
+family and possible opaque receiver-family candidate witnessed by every pair
+slot, so
+$N_{FAM}\leq2N_{KP}$. The reduction embeds the
+challenger-supplied $ek^*$ in the selected OTK before publication, obtains
+$ct^*$ before any use under that KEM key, reserves its insertion for the
+selected internal initiation attempt and routes an earlier independently
+equal occurrence to the same challenge value. It publishes the message and handle only
+if that attempt wins the final OTK claim; a losing attempt realizes no
+initiator family. Other honest encapsulations are generated locally
+with recorded coins. It
+aborts on a challenge-coins or challenge-secret reveal. If the primitive game
+absorbs these adaptive multi-user slots, its advantage includes the factor;
+otherwise these are the conservative single-user conversions. The other $N$
+values count eligible instances actually created. All caps are fixed before
+generation, and reduction time and oracle queries grow correspondingly. HASH
+already covers all hash queries, and nonce loss is the explicit AEAD sum.
+Within the indexed correctness population, the correctness bookend routes every
+use of the selected ciphertext to the selected slot's challenge
+value from its outset and every non-target ciphertext class to its
+decapsulation value from first use. Receiver-compatible aliases are included;
+non-compatible outsider prekeys retain their ordinary encapsulation outputs
+and are untouched. In the real branch this equals every
+genuine honest use in the population on $\mathsf{GoodCorr}$; the off-event
+discrepancy is already charged. Although all families for one pair share
+$Z_5$, the classical full-payoff transition retains one preselected family
+after switch-back. The search term is therefore
+conservatively summed over $N_{FAM}$; this does not assume that family-erasing
+stopped terminals make the distinct right-hand continuations jointly
+disjoint. The displayed KEM advantage is the multi-user pair-and-family switch
+advantage; a primitive game that permits adaptive family selection absorbs
+$N_{FAM}$. The
+forward KEM switch changes every use of the exact pair; after programming the
+selected family, an inverse KEM switch restores genuine secrets for non-target
+transcript families. Each switch costs the multi-user
+$\varepsilon_{\mathrm{kem}}$; $\Delta_{\mathrm{corr}}$ is not charged again.
+A smaller classical term needs a joint all-slot exact-query
+argument.
+
+\begin{proof}[Proof of \cref{lem:correctness}]
+For matching honest inputs, including a receiver-compatible alias whose OTK
+signature or other $HC$-omitted validation bytes differ, X25519 correctness
+gives identical $Z_1,\ldots,Z_4$ at the two endpoints. ML-KEM gives identical
+$Z_5$ outside the honest mismatch event. Summing its single-pair bound
+$\delta_1$ over the padded slots gives
+$\delta_{KEM}(N_{KP})\le\min(1,\delta_1\sum_u E_u)$ by \cref{ass:kem}.
+On agreement both sides encode the same $HC$, $TH$ and $Info$, hence derive
+the same $SK$. Role selection swaps the two label-separated directional keys.
+The transcript AAD and application AAD are equal, so AES-GCM correctness
+opens the first record and reply.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:commitment}]
+Four-byte length framing fixes the number, order and boundary of every $HC$
+field, including the entire ML-KEM encapsulation key. Equal transcript hashes of unequal framed commitments give a SHA-384 collision. A second witness on unchanged content has no effect. Distinct signed inputs that give the same composite representative yield a SHA-512 collision.
+
+The signature domains cannot alias. SPK and OTK inputs begin with distinct
+two-byte-framed labels, a session signature is over the four-byte-framed
+handshake commitment, and the envelope signature begins with a separate
+four-byte-framed label. Thus an honest signature from another role is not a
+prior signing query for the session commitment.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:prekey-origin}]
+Fix an initiation satisfying $\PrekeyFresh$ at verification. It verifies both
+prekey signatures under the complete trusted responder identity. Accepted content absent from the honest signing log yields the forgery of \cref{lem:hybrid-euf} or a representative collision. The OTK signature and the commitment bind the complete ML-KEM key directly. Timestamp policy is external: the
+application supplies the verification time, maximum age, allowed skew and
+minimum accepted timestamp, and verification enforces them.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:authi}]
+The receiver reconstructs the exact $HC$ around the store record. It verifies
+$\sigma_A$ before calling the consuming store operation. For a $\SigFresh$ identity, an accepted input absent from the signing log yields a component forgery or a representative collision. A second witness on the same content preserves $TH$. The code
+order makes authentication independent of whether the store later succeeds.
+A signature that fails verification cannot consume an OTK. A successful
+cryptographic forgery passes this guard and is charged to component EUF-CMA; an
+authentic signed handshake whose separate first record is damaged may consume
+its OTK before that record open fails.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:otk}]
+Fix the authoritative record in the responder-scoped OTK identifier namespace.
+The verified lookup fixes that record, including its signature, and the
+receiver recomputes the CAS digest over the exact returned record.
+\Cref{lem:commitment,lem:authi} establish commitment and initiator-signature
+origin, but do not by themselves fix the OTK-signature bytes omitted from
+$HC$. Linearizability totally orders takes of the authoritative record and
+its digest. The first success installs the tombstone; every later take fails.
+Across honest enrollment incarnations, every trace that passes the common
+core-game guard has distinct OTK IDs. The ID is part of $\sid$, so one
+initiator session cannot match receiver handles from two incarnations.
+Combining this with the per-incarnation implication gives global injectivity
+under the common bound.
+Restoring a pre-consumption snapshot creates a second state in which the first
+success is absent, explaining the stated rollback attack.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:classical-route}]
+Work in the model of \cref{def:rom}. Until a query contains the selected
+$Z_i$ in its fixed route block, the oracle value at the tested point is
+sampled lazily, independently of every other oracle entry; the
+adversary's view depends on it only through its descendants, which the
+simulation recomputes from that value. Replacing the selected family's
+entry by an independent value before its earliest descendant therefore
+changes nothing outside $Q_i(f)$. A trace in which the route dies before
+$Q_i(f)$ has $\mathbf 1[P_{C_i}]=0$ in both worlds, because death is
+recorded in the reveal log and is permanent, so it contributes zero
+whatever follows. Hence each selective distance is at most
+$\Pr[Q_i(f)]$ in the world after $H_1$--$H_{\mathrm{corr}}$, which is the
+winning probability of the route game of \cref{def:dh-route}.
+\Cref{lem:identity-dh-rom,lem:gdh-rom} bound it. Each selective target pays its own hit probability, so
+$\varepsilon_{\mathrm{idDH}}(C_i)$ and
+$\varepsilon_{\mathrm{gdh\mbox{-}ake}}(C_i)$ are the per-target sums of
+\cref{def:dh-route}. No probability is conditioned
+or renormalized.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:identity-dh-rom,lem:gdh-rom}]
+Fix $(f,r)$ and embed the two SDH-X25519 public values $X_0,X_1$ in its two named key slots: $(a,s)$, $(x,b)$, $(x,s)$ or $(x,o)$ respectively. Every such slot is a native X25519 key generated from independent random input. The clamped distributions in the ideal experiment agree. The concrete sampler incurs the statistical distance following \cref{ass:sdh}. The reduction generates every signing key, signs with the real algorithms, and handles all unrelated secrets and corruptions. There is no need to simulate or program a signature hash. Let $Z^*=\XDH(k_0,X_1)$, and let $B$ generate the prime-order subgroup of order $L$.
+\begin{enumerate}[leftmargin=*]
+\item \emph{Coincident keys.} If $\mathcal R$ generates an honest key whose X25519 public value
+  is $X_j$, it knows a clamped scalar $u$ with $[u]B=\pm[k_j]B$. Both scalars are
+  multiples of $8$, so $u\equiv\pm k_j\pmod{8L}$ and $\XDH(u,V)=\XDH(k_j,V)$ for every curve
+  input $V$; $\mathcal R$ outputs $\XDH(u,X_{1-j})=Z^*$ and halts. This exit only adds to its
+  success. Short of it, the only honest keys with public value $X_0$ or $X_1$ are the two
+  embedded slots.
+\item \emph{DH blocks.} An honest party evaluates each of its DH values as $\XDH(k,U)$, with its
+  own scalar $k$ and the peer value $U$ of its transcript. If $\mathcal R$ knows $k$, it computes
+  the value. If $k=k_j$ and $U=\XDH(v,9)$ for a scalar $v$ that $\mathcal R$ generated, it
+  computes the equal value $\XDH(v,X_j)$. Otherwise the block is \emph{symbolic} and is recorded
+  as the pair $(j,U)$; both $(0,X_1)$ and $(1,X_0)$ are written $Z^*$. $H_1$ admits only
+  canonical, non-small-order values, on the curve or its twist, so $O_{k_j}(U,\cdot)$ is defined
+  for every symbolic pair, and $O_{k_j}(U,W)=1$ exactly when the block equals $W$; twist inputs
+  need no separate treatment. $Z_5$ is a KEM value held by $\mathcal R$, so a derivation has at
+  most four symbolic blocks.
+\item \emph{Core key derivation.} $\mathcal R$ answers $\RO$ lazily: the first evaluation of a
+  point of $\{0,1\}^{1280}\times\{0,1\}^*$ receives a uniform value, and every later evaluation
+  of that point receives the same value. A point without symbolic blocks is looked up directly.
+  An honest derivation with symbolic blocks gets an entry keyed by its $Info$, its concrete blocks
+  and its symbolic pairs by position. Two honest derivations with equal $Info$ have equal $TH$,
+  hence, outside the $H_3$ abort, equal framed $HC$ and equal public values in every
+  position. In a position where both have the same role, both apply their own key, with the same
+  public value, to the same $U$; by the coincident-key exit that key is the embedded slot for both or known to
+  $\mathcal R$ for both. Where the roles differ, one applies the key behind the public value $V$
+  to $V'$ and the other the key behind $V'$ to $V$; both blocks are $Z^*$ when
+  $\{V,V'\}=\{X_0,X_1\}$ and both are computed by $\mathcal R$ otherwise. Equality of two honest
+  points is therefore decided by comparing symbolic pairs and computed values, with no oracle
+  call. An adversarial query $(W_1\concat\cdots\concat W_5,Info')$ is compared with every entry
+  for $Info'$ whose concrete blocks agree with it, by one call $O_{k_j}(U,W_p)$ for each
+  symbolic pair $(j,U)$ in position $p$, stopping at the first failing call; if every call
+  succeeds, the query is that entry's
+  point and receives its value. An entry created after the query makes the same comparison with
+  every earlier adversarial query for its $Info$. Distinct entries are distinct points, so at most
+  one entry matches. Each pair of an adversarial query and an entry is compared once, with at most
+  four calls, and at most $n_I$ entries share one $Info$ value, so each adversarial query causes at
+  most $4n_I$ calls. Every point thus receives one uniform value, whoever evaluates it first, as
+  in the route game, and no output is computed from a symbolic block.
+\item \emph{Win test.} At each adversarial $\RO$ query $\mathcal R$ also calls
+  $O_{k_0}(X_1,W_r)$ on the query's fixed $r$ block. If the call succeeds while the route is
+  live, $\mathcal R$ outputs $W_r=Z^*$ and halts. With the lookup procedure, $\mathcal R$ makes at most
+  $(4n_I+1)q_F$ oracle queries, and $t'$ covers its bookkeeping.
+\item \emph{Reveals and termination.} A reveal of either embedded secret, including complete-identity disclosure if it contains an embedded DH secret, stops the selected live-route experiment. Reveals of either independent signing component are answered directly. Every other oracle output uses known secrets or the consistent KDF lookup described above. Until route death, a hit in the fixed block returns $Z^*$ to the reduction. This bounds each slot by $\varepsilon_{\mathrm{sdh}}(t',(4n_I+1)q_F)$; the per-target sums pay for adaptive selection.
+\end{enumerate}
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:pq-route}]
+Preselect the OTK slot before publication, the honest encapsulation slot
+before that initiation and one of that slot's two family-candidate types to
+remain programmed after the inverse switch. After installing the challenge
+public key, obtain $(ct^*,K_b)$ before any use under it and reserve insertion
+of $ct^*$ for the selected slot. An earlier independently equal occurrence
+may expose $ct^*$. Compare every ciphertext in the lineage with it, route every
+equal use under the selected generation slot to $K_b$ from its outset, and
+never submit the prohibited pair consisting of that slot and $ct^*$ for
+decapsulation.
+This uses one challenge shared-secret value consistently for every handle
+canonically attributed to that indexed pair, including another signed
+transcript or an earlier matching ciphertext. Different ciphertexts under the
+selected KEM user use the decapsulation oracle. The same ciphertext may be
+queried under any other indexed user, including one with equal public-key
+bytes; those users and their sessions are otherwise simulated locally. STORE
+lets at most
+one receiver life complete the challenged OTK take; a second successful life
+requires excluded Restore. The adaptive $H_{\mathrm{corr}}$ bookends of
+\cref{lem:kem-embed} have
+already charged $\Delta_{\mathrm{corr}}$ over every predeclared core target,
+including DH-only targets and
+same-$\sid$ initiator clones; that loss is not specific to this route.
+In the real branch $\mathsf{GoodCorr}$ makes the presampled routing identical
+to the genuine protocol; in the random branch it defines one executable
+independent-secret class rather than a mixed prefix.
+
+This full-payoff forward KEM hybrid changes every use of the exact pair and is
+charged separately by $\varepsilon_{\mathrm{kem}}$. Only after that switch is
+each $Q_{PQ}(f)$ defined in its selective-family random-secret
+random-oracle world; the KEM reduction is never asked to output a
+semantic or instrumented KDF-hit bit.
+After the selected family's $\RO$ entry and descendants are
+programmed, apply an inverse
+KEM hybrid to restore the genuine secret for every non-target transcript
+family. The selected family continues from its programmed root, so the second
+switch reaches the abort-retaining $G_1^a$ endpoint and costs another multi-user
+$\varepsilon_{\mathrm{kem}}$.
+
+For this paragraph write
+\[
+\mathcal C^*=\mathsf{KEMClass}(u,ct^*).
+\]
+In the model of \cref{def:rom} every internal root and descendant in
+$\mathcal C^*$ uses the same random oracle. Other transcript
+families in the class therefore expose random-oracle values at distinct
+inputs, not concrete auxiliary leakage about $Z_5$. The adversary may know all
+four DH blocks, but its total $q_F$ evaluations across all of those families
+are one common list of guesses for the same uniform 256-bit value. For one
+preselected KEM class the probability that any query places it in the fixed $Z_5$
+block is at most $g_C(q_F)$. All families of one pair share the random oracle
+of \cref{def:rom} and one $q_F$ budget, but each selective right-hand endpoint retains a
+different programmed transcript family after switch-back. The full-payoff
+proof therefore conservatively sums the search term over the predeclared
+$N_{FAM}$ family slots. The common correctness term is not multiplied by that
+count. The two KEM transitions are charged separately.
+
+In the model of \cref{def:rom} every honest derivation outside
+$\mathcal C^*$ is also an $\RO$ entry. Its $Info$ differs from that of
+every member of $\mathcal C^*$, because $TH$ binds the OTK selector, the full
+$ek$ and $KEM\_CT$ outside the HASH aborts, so no
+outside entry shares a point with the class or is reprogrammed. The view
+therefore depends on $W$ only through an adversarial query containing
+$W$ in its $Z_5$ block, which is $Q_{PQ}(f)$; before that query it is
+independent of $W$, so $\sum_f\Pr[Q_{PQ}(f)]\le N_{FAM}g_C(q_F)$.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:pq-route-std}]
+Fix the retained family $f$ before generation: its OTK key-generation slot $u$, its encapsulation
+slot and its candidate type. Write $\mathcal C^*=\mathsf{KEMClass}(u,ct^*)$; below, $h$ is the
+compression function of \cref{ass:dprf}, not a handle. The route is $PQ$, and
+no X25519 value or identity key is embedded. No random oracle is present:
+every derivation in every world below uses the concrete HKDF-SHA384 and
+SHA-512, and every primitive advantage is taken in this experiment. Let $P$
+be the route event of the game: freshness of $PQ$ at the final guess when the
+game fixes $PQ$, and $P_{PQ}$ of \cref{sec:proofs} in the adaptive partition;
+both are read from the reveal log. For adjacent worlds $w$ and $w+1$, each
+reduction samples the hidden bit, evaluates the
+common mask and $P$, and sets $X^w=\mathbf 1[P]Y^w$. For a centered
+payoff it outputs $1$ with probability $\tfrac12+X^w$, and for an event
+payoff it outputs the masked indicator. Thus
+$|\mathbb E[X^w]-\mathbb E[X^{w+1}]|$ is its output-probability gap
+(\cref{sec:experiment}). A reveal of $dk$, of a retained regeneration seed or
+of $r_K$ of the selected pair makes $P$ false in both worlds. A reduction that
+cannot answer it stops with a fair bit for a centered payoff or zero for an
+event payoff.
+
+\emph{Layout.} Extract is HMAC-SHA384 under the 48-byte zero salt. Its inner
+message has 288 bytes, comprising the 128-byte inner pad, one 128-byte block
+of DH contributions and the 32-byte KEM secret. Its outer message has 176
+bytes, comprising the 128-byte outer pad and the 48-byte truncated inner
+digest. With the padding and truncations of \cref{ass:dprf},
+\[
+\begin{gathered}
+c_2=h(c_i,Z_1\concat Z_2\concat Z_3\concat Z_4),\qquad
+inner=f^{(1)}_{Z_5}(c_2),\\
+PRK=f^{(2)}(inner),\qquad SK=\Expand_{\mathrm{SHA384}}(PRK,Info,48).
+\end{gathered}
+\]
+$Z_5$ enters the experiment only through $IKM$, $inner$ only through $PRK$, and $PRK$ only
+through $SK$.
+
+\emph{Hybrids.} Each of $J_1$--$J_8$ changes only values computed for members of
+$\mathcal C^*$.
+\begin{enumerate}[label={$J_{\arabic*}$.},start=0,leftmargin=*]
+\item The world after $H_1$--$H_{\mathrm{corr}}$ of \cref{sec:proofs}, without random oracles.
+  $H_1$ and $H_5$ are exact, $H_2$ and $H_3$ cost $\varepsilon_{\mathrm{hash}}$ each, $H_4$ costs
+  $\varepsilon_{\mathrm{hyb}}$, $H_{\mathrm{otkid}}$ and $H_{\mathrm{eph}}$ cost
+  $\varepsilon_{\mathrm{otkid}}(N_{OTK})$ and $\varepsilon_{\mathrm{ephcoll}}(N_{INIT})$, and
+  $H_{\mathrm{corr}}$ applies the first correctness bookend of \cref{lem:kem-embed}. With the
+  closing bookend after $J_8$ the total is $A_{\mathrm{root}}$. None of these hops uses a random
+  oracle.
+\item Forward KEM switch, $H_6(PQ)$, as in the proof of \cref{lem:pq-route}, whose presampling,
+  routing and switch use no random oracle: every use in $\mathcal C^*$ of the shared secret is a
+  uniform value $W$. Cost $\varepsilon_{\mathrm{kem}}$. In $J_1$ every member of $\mathcal C^*$
+  has $Z_5=W$. The reductions below generate every honest X25519 scalar and identity seed, and
+  every KEM key except, in $J_8$, the challenge key, whose other ciphertexts are decapsulated
+  through the KEM oracle as in $J_1$. They compute $Z_1,\ldots,Z_4$ and $c_2$ of every member of
+  $\mathcal C^*$, including a receiver derivation with an adversarial $EK$, and every $Z_5$
+  outside $\mathcal C^*$, and none of them holds $W$. A derivation outside $\mathcal C^*$ uses
+  its own $Z_5$, computed in the same way in every world below, so a numerically equal value
+  needs no term.
+\item DPRF-1 with $m=1$ and key $W$: every member of $\mathcal C^*$ computes $inner=\rho(c_2)$
+  for a random function $\rho$. The reduction queries $(1,c_2)$ for each member and computes
+  everything else; the real oracle gives $J_1$ and the ideal one $J_2$. Cost
+  $\varepsilon_{\mathrm{dprf},1}$. $W$ is unused from $J_2$ on.
+\item DPRF-2 with $m\leq N_{CLS}$: let $c^{(1)},c^{(2)},\ldots$ be the distinct values $c_2$ of
+  members of $\mathcal C^*$ in order of first use, at most $N_{CLS}$ of them. In $J_2$ the values
+  $\rho(c^{(i)})$ are independent uniform keys used only as inputs of $f^{(2)}$. The reduction
+  receives a tuple $(y_1,\ldots,y_{N_{CLS}})$ and uses $y_i$ as $PRK$ of every member with
+  $c_2=c^{(i)}$, discarding unused entries. The real tuple gives $J_2$ and the uniform one $J_3$,
+  in which each $PRK_i$ is uniform, independent of the others and shared exactly by the members
+  with $c_2=c^{(i)}$. Cost $\varepsilon_{\mathrm{dprf},2}$. Every distinct $c_2$ is replaced
+  because $f$'s value may first occur in another family of $\mathcal C^*$: an opaque receiver
+  family whose $HC$ a compromised initiator identity re-signs with the same $EK$ and $ct^*$ but
+  another $AppInfo$ has the same $IKM$ as an earlier initiating family, so a reduction with one
+  key could not tell where to embed.
+\item EXPAND on the core-$Info$ domain with at most $N_{CLS}$ keys: for every $i$,
+  $\Expand_{\mathrm{SHA384}}(PRK_i,\cdot,48)$ on $Info$ inputs becomes an independent random
+  function $R_i$. The reduction queries $(i,Info)$ for each member. Cost
+  $\varepsilon_{\mathrm{prk}}$. Let $i^*$ be the index of $f$ and $Info^*$ its $Info$. The root
+  $SK^*=R_{i^*}(Info^*)$ of $f$ is uniform; it is cached at the first derivation of $f$, before
+  its earliest observable descendant, and every partner and clone of the challenged handle and
+  every descendant uses it. These handles are exactly the members of $\mathcal C^*$ at
+  $(c^{(i^*)},Info^*)$: members of $f$ share $HC$, hence $Z_1,\ldots,Z_4$ by X25519 correctness
+  and $Z_5=W$ by the coupling of $H_{\mathrm{corr}}$, and a derivation with $Info^*$ has the $TH$
+  of $f$, so outside the $H_2$ and $H_3$ aborts it has the $HC$, KEM attribution and session
+  identifier of $f$ and is such a partner or clone. Another family sharing $PRK_{i^*}$ evaluates
+  $R_{i^*}$ at its own $Info\neq Info^*$, so $SK^*$ is independent of its values.
+\item Reverse $J_4$ outside $f$: every member of $\mathcal C^*$ outside $f$ computes
+  $\Expand_{\mathrm{SHA384}}(PRK_i,Info,48)$, while $f$ keeps an independent uniform $SK^*$. The
+  reduction queries the point of every member except $(i^*,Info^*)$ and samples $SK^*$ itself.
+  With the ideal oracle this is $J_4$, because $R_{i^*}(Info^*)$ is independent of $R_{i^*}$ at
+  other inputs; with the real one it is $J_5$. Cost $\varepsilon_{\mathrm{prk}}$.
+\item Reverse $J_3$ outside $f$: $PRK_i=f^{(2)}(\rho(c^{(i)}))$ for the members outside $f$, by
+  the reduction of $J_3$ with $SK^*$ kept. Cost $\varepsilon_{\mathrm{dprf},2}$.
+\item Reverse $J_2$ outside $f$: $inner=f^{(1)}_W(c_2)$ for the members outside $f$, by the
+  reduction of $J_2$ with $SK^*$ kept. Cost $\varepsilon_{\mathrm{dprf},1}$.
+\item Inverse KEM switch: the KEM reduction runs $J_7$ with its challenge value $K_b$ in place of
+  $W$ for every member outside $f$, while $f$ uses $SK^*$, which does not depend on $K_b$. This
+  restores the genuine secret for every family of $\mathcal C^*$ except $f$, as in the proof of
+  \cref{lem:pq-route}. Cost $\varepsilon_{\mathrm{kem}}$. The closing bookend of
+  \cref{lem:kem-embed}, counted in $J_0$, restores every per-use value outside $f$ and reaches
+  $G_1^a$, with the aborts of $H_2$--$H_{\mathrm{corr}}$ and the common mask retained.
+\end{enumerate}
+The sum is
+$A_{\mathrm{root}}+2\varepsilon_{\mathrm{kem}}+2(\varepsilon_{\mathrm{dprf},1}
++\varepsilon_{\mathrm{dprf},2})+2\varepsilon_{\mathrm{prk}}=B_{PQ}^{C}$. Each of $J_1$--$J_8$ is
+an exact simulation of its two worlds by a reduction to the named primitive and has no bad event,
+so no search, collision, extraction or oracle-replacement term arises.
+
+\emph{Two-phase HNDL adversary.} In G6 the first phase is classical. The second phase is quantum
+and offline: it receives $sk_A,sk_B,a,b,s,x,o$ and the public transcript, evaluates SHA-384, HMAC
+and HKDF itself, in particular the compression function $h$, also coherently as a quantum circuit
+on a superposition of inputs, and has no oracle. Honest derivations occur only in the first
+phase, so every hop above changes only values computed inside $\mathcal C^*$ during it. Each hop's
+reduction runs the first phase and makes all its primitive queries there, classically:
+decapsulation queries in $J_1$ and $J_8$, DPRF-1 queries $(1,c_2)$ in $J_2$ and $J_7$, and EXPAND
+queries $(i,Info)$ in $J_4$ and $J_5$; the DPRF-2 hops receive a tuple and make no query. After the
+erasure it hands the second-phase adversary the listed secrets, all of which it generated, runs
+that adversary as part of its own quantum computation, including every coherent evaluation of
+$h$, and outputs the payoff bit, with no query in the second phase. Each reduction is therefore a
+quantum adversary with classical queries to its keyed oracle and unrestricted evaluation of $h$,
+which is the form of $\varepsilon_{\mathrm{kem}}^Q$, $\varepsilon_{\mathrm{dprf}}^Q$ and
+$\varepsilon_{\mathrm{prk}}^Q$. The hops of $J_0$ and the closing bookend bound events of the
+first phase: collisions and correctness failures among its honest computations, honest key and
+identifier collisions, and signatures accepted at its observation points. Their classical
+advantages therefore apply, and the loss is
+$A_{\mathrm{root}}+2\varepsilon_{\mathrm{kem}}^Q+2\varepsilon_{\mathrm{dprf}}^Q
++2\varepsilon_{\mathrm{prk}}^Q=B_{PQ}^{Q}$.
+
+\emph{Target selection.} The family is fixed before embedding. For adaptive designation from the
+$N_{FAM}$ predeclared retained families the distances of $J_1$--$J_8$ are summed over the
+families, while $J_0$ and the closing bookend are the common hops of \cref{sec:proofs}, charged
+once in $A_{\mathrm{root}}$, whose $\Delta_{\mathrm{corr}}$ already sums both bookends over every
+target. By \cref{ass:symmetric} and \cref{ass:dprf} the displayed $\varepsilon_{\mathrm{dprf}}$ and
+$\varepsilon_{\mathrm{prk}}$ and their quantum forms are the sums of the family-specific selective
+terms, and $\varepsilon_{\mathrm{kem}}$ is the multi-user switch advantage of \cref{sec:proofs},
+so no further factor arises.
+\end{proof}
+
+\begin{remark}[Direct selected-$PQ$ sandwich]\label{rem:rb-pq}
+Fix a leaf test in the forked receiver experiment of \cref{def:rb}.
+Select its family ordinal $h$, KEM generation $u$ and encapsulation
+slot $j$ before execution. The two endpoints of \cref{ass:mlink-root}
+are the real forked view and the view overriding that leaf alone. Use
+the concrete HKDF in both endpoints. On \emph{each} side one
+needs a simulator with the following interface.
+\begin{enumerate}[leftmargin=*]
+\item Reserve one CCA challenge $(ct^*,K_b)$ at generation $u$ before
+any use of that key, inserting the encapsulation in slot $j$. Route
+every use of the actual selected key and $ct^*$, including an earlier
+equal ciphertext and every restored receiver, through the challenge
+value. Never send that ciphertext to a prohibited decapsulation oracle.
+Here the prohibited query is exactly the selected generation slot paired
+with $ct^*$; querying $ct^*$ under another generation slot remains allowed,
+including when the public-key encodings are equal. Simulate other
+ciphertexts with the appropriate decapsulation oracle or known local key.
+Account for copied key encodings and all auxiliary
+families, including changed signed content. Within the indexed honest
+population use decapsulation as the causal representative of each
+other ciphertext class. Honest encapsulations wholly outside those
+keys retain their generated secrets. In the real-secret branch one
+correctness coupling for all honest pairs costs at most $\delta^{rb}$.
+All other allowed reveals must be answered, including off-family
+Session roots; a reveal that permanently kills the selected route may
+be scored immediately as in \cref{lem:rb-leaf}.
+\item After the KEM switch, use DPRF-1 with its one uniform key $W$ on
+each actual $c_2$ in the challenge class, then the DPRF-2 tuple on the
+at most $N_{CLS}^{rb}$ distinct $c_2$ entries. Apply core EXPAND on
+$Info$ with one user for each such entry. The resulting table is indexed
+by $(c_2,Info)$ and shared across lives. Thus equal $c_2$ at a
+different $Info$ permits an off-family root reveal, even before the
+selected family has any public output. Other KEM classes stay concrete.
+\item At the preselected first-use ordinal assign the selected table
+entry as the exporter PRF key. Simulate every direction and export,
+including its early prefix and refusal sibling, from the appropriate
+shared expansion interface. A repeated tuple reads the same entry.
+The simulator must recognize the selected family's entire true
+key/input class causally, preserve any pre-existing auxiliary table
+entries and handle every permitted reveal and mutable state change.
+Guessing an eventual receiver handle after an earlier internal use
+does not supply this interface.
+\end{enumerate}
+With ordinary expansion replaced by a random function, couple the effective
+selected base to $L^*$ across the two centers. The ordinary center's freshness
+mask sees $(B,B)$; the overridden center's mask sees $(O,B)$ for an independent
+ordinary value $O$. Define $\gamma_{h,u,j,PQ}(T)$ as the absolute difference
+between these two expected ideal-center masked payoffs, as in
+\cref{lem:rb-leaf}. Reverse the
+steps on the overridden side, including all off-family KDF outputs and the
+selected family's tag and refusal siblings. Only the override persists. More
+precisely, let $g_b$ bound
+the probability of any extra authentication, framing, identifier or
+key-alias guard needed to couple endpoint $b$ to its simulator. Count
+each guard in the experiment in which it is applied. Let
+$k_b,d_{1b},d_{2b},e_b,p_b$ denote the respective two-world KEM,
+DPRF-1, DPRF-2, core-$Info$ EXPAND and Session EXPAND gaps for the
+corresponding selected continuation. For an instance admitting the
+simulations just described the bound for this candidate is
+\[
+  d_{h,u,j,PQ}(T)\ \le\ 2\delta^{rb}
+   +\gamma_{h,u,j,PQ}(T)
+   +\sum_{b=0}^1(g_b+k_b+d_{1b}+d_{2b}+e_b+p_b).
+\]
+Each side has one correctness bookend and one pass through the five
+primitive transitions. A common per-side upper bound for a transition
+is therefore paid twice. Converting the two endpoint populations to
+the bounded-retry X25519 sampler can additionally cost $2\delta_X$
+by \cref{sec:experiment}. No endpoint is conditioned on correct
+decapsulation, a route surviving, or a guessed family existing.
+This direct sandwich avoids first deriving a selected core switch twice,
+each with its own forward and inverse KEM hops.
+
+The displayed inequality states exactly what the simulator must deliver.
+A general fork-aware adapter for all key origins, raw-key aliases,
+late witnesses, off-family disclosures and interactive descendants has
+not been proved here. In particular the no-Restore proof of
+\cref{lem:pq-route-std} relies on STORE at its family-counting step.
+The selected replay and restored-fork computational models provide bounded
+instances under their own interfaces (\cref{sec:composition}). The latter's
+cryptographic leaf has no selected-family reveal oracle. Separate structural
+companions check one
+pre-take restore schedule and Boolean disclosure, raw/ordinary/effective-base
+alias and admission bookkeeping. They supply neither the general $g_b$ bounds,
+a reveal-aware masked reduction nor a bound for arbitrary tests $T$.
+For a five-route claim all terms must refer to the \emph{same} pair
+of endpoint experiments. A classical random-oracle endpoint would need
+fork-aware SDH-X25519 reductions and a $PQ$ route in that same
+random-oracle model. A concrete endpoint instead needs fork-aware DH
+vector and secret-state compression reductions as well as the concrete
+$PQ$ route. Neither family of rollback embeddings follows from its
+no-Restore counterpart; a ROM DH gap cannot be added to a concrete
+$PQ$ gap to prove a claim about the concrete protocol.
+\end{remark}
+
+\begin{proof}[Proof of \cref{lem:classical-vector,cor:concrete-root}]
+Use $H_1$--$H_{\rm corr}$ and their causal guards from the concrete
+proof of \cref{lem:pq-route-std}. The fixed-family first and last
+correctness bookends together cost $2\delta_{KEM}(N_{KP})$.
+Additionally stop at the first equal public keys of distinct honestly
+generated native X25519 slots. For a clamped scalar $k$, $k/8$ ranges
+uniformly over $2^{251}$ consecutive residues modulo the prime order of
+the cofactor-cleared base point. A given $u$-coordinate identifies at
+most two such residues, for the two signs. A union bound over a padded
+$n_X$-slot horizon gives $\eta_X$ in each endpoint experiment.
+This guard identifies honest scalar slots unambiguously, including in
+reveals. Adversarial peers may still repeat or copy any admitted public key.
+
+Count every internal core derivation in causal order, including receiver
+derivations before a first open, initiations that lose their final claim,
+and derivations inside a permitted wrapper. At ordinal $\ell$, before
+any child, record the full framed $HC$, $Info$ and $\sid$. Give score
+zero if this $\sid$ occurred earlier, its route public fields do not
+name the two embedded publics in their specified roles, or the eventual
+target's provenance, family or ordinal differs. Nothing at $\ell$ depends
+on which handle the adversary designates later. Use the same masks in
+each adjacent game, including the surviving route at the final guess.
+For a centered masked payoff $X$ output a bit with probability $1/2+X$.
+For a bad-event indicator output that masked indicator itself. On a reveal
+of either embedded scalar or material regenerating it, including an
+identity or ephemeral reveal containing it, stop with the corresponding
+neutral output (a fair bit or zero). Such a reveal permanently kills the
+selected route even after a public descendant. Signing-only reveals,
+other scalar reveals, KEM keys and coins, and admissible sibling roots,
+leaves and wrapper state are answered by the usual experiment.
+
+Use the route's endpoint slots $(a,s),(x,b),(x,s)$ or $(x,o)$ in order.
+At the forward and inverse vector hops insert the two challenge publics
+when their slots are generated. Generate every other private value and
+signature locally. On every core invocation, each of the four products
+is a literal if its own scalar slot is known, and $(j,U)$ otherwise,
+with the actual checked peer $U$. Both scalars and several unresolved
+products can occur in one query. This rule keeps the true own scalar
+on twist inputs. All public validation, failed attempts, store operations,
+and lifecycle transitions keep their ordinary order. Obtain $W=Z_5$
+locally using the first correctness bookend. Receiver-compatible aliases
+use the indexed honest (key slot, ciphertext) representative, including
+signed-record differences omitted from $HC$. An initiation toward an
+authenticated outsider outside this population retains its locally
+encapsulated secret. No outsider decapsulation key is required.
+
+For the exact padding and truncation of \cref{ass:dprf}, write
+\[
+ C_V=h(c_i,V),\quad L_{V,W}=t(h(C_V,W\concat p_i)),\quad
+ P_{V,W}=t(h(c_o,L_{V,W}\concat p_o)).
+\]
+The root is $\operatorname{HMAC}_{P_{V,W}}(Info\concat\mathtt{01})$.
+Run the following four transitions. The public $h$ remains the same
+concrete function, including when the adversary applies it itself.
+\begin{enumerate}[leftmargin=*]
+\item Submit each internal vector to $\mathsf{Vec}_b$, including
+all-literal vectors. Compute the rest of HKDF with its reply. This
+changes $C_V$ into one uniform hidden 512-bit state per protected vector
+($V_r=T$) from its first internal use anywhere. The reduction need not
+learn which vectors are protected. Cost $v_r(t',D)$.
+\item For this and the next two transitions generate both scalars
+locally. Classify vectors by their actual bytes. Give each distinct
+protected $V$ a user index on first use. Query the secret-state PRF at
+that index and $W$. This changes $L_{V,W}$ into $\rho_V(W)$ for
+independent random functions $\rho_V$, with the same answer across all
+families at a repeated pair. The hidden state has no other use.
+Cost $c(t',m,D)$.
+\item The distinct protected pairs $(V,W)$ now supply independent
+uniform outer inputs. Assign one member of the padded $n$-entry DPRF-2
+challenge tuple to each pair in first-use order. This changes its PRK to
+one independent uniform 384-bit value per pair. Cost $o(t',n)$.
+\item Assign an EXPAND user to each such pair. Query at its exact
+$Info$. The protected roots become a random-function table indexed by
+$(V,W,Info)$. Cost $e(t',n,D)$. In each step unprotected calls still
+evaluate the original concrete computation. The real-user and ideal-user
+games include accidental collisions of keys and outputs with their
+respective distributions.
+\end{enumerate}
+On a matching selection the latched family uses a protected vector.
+Partners compute equal DH words by X25519 correctness on their matching
+public inputs. The common ephemeral and OTK-ID guards, the unique take,
+and the correctness bookend give one $(V,W)$ for the family, including
+clones. Conversely its $Info$ fixes $TH$, hence $HC$ and $\sid$ outside
+the framed-transcript collision guard. An auxiliary family sharing even
+$(V,W)$ has a different $Info$. At $\ell$ the table entry
+$(V,W,Info)$ has never been used internally. Sample its root separately
+there and supply it to every use of that $\sid$ and its descendants.
+Lazy sampling makes this step exact, including when an auxiliary
+derivation used the vector, or the pair, before $\ell$.
+
+Keeping this independent root, reverse the four transitions in reverse
+order for all other uses. Before $\ell$ the inverse reduction processes
+every call normally. At and after $\ell$ it supplies the independent
+root for the latched $\sid$ and processes every off-target call under
+its current oracle, including calls sharing the target's PRK input or
+first-block bytes. An unused oracle user or unused tuple entry can be
+padded in both experiments. The last reduction again needs only the
+returned vector state. These hops pay the same four upper bounds a
+second time and restore every off-target KDF. The closing correctness
+bookend restores the original per-use KEM outputs outside the family.
+The sum gives \cref{lem:classical-vector}.
+
+For \cref{cor:concrete-root}, use the first final surviving route
+partition. Each realized DH family has exactly one first internal-use
+ordinal, and its retained ideal endpoint is programmed at that ordinal.
+Sum the masked adjacent distances over those predeclared candidates and
+the existing concrete $PQ$ candidates. This argument uses neither a
+retrospective minimum nor disjointness of masks in distinct programmed
+endpoints. Each term includes the full terminal continuation. Its
+directional-key or exporter hop after root replacement uses
+\cref{ass:symmetric} as in \cref{lem:first-record,lem:export}.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:key}]
+Partition successful traces by the first route that is fresh at the final
+guess and guess that partition before embedding. For a classical partition,
+\cref{lem:classical-route,lem:pq-route} bound the exact-input event in the model of
+\cref{def:rom}. The two-phase HNDL claim uses \cref{lem:pq-route-std} instead. In the corresponding
+adjacent world, the guessed target family was assigned one uniform root before its earliest
+observable descendant; use it for every handle in $PC(h)$ and every child. No
+candidate root is returned. An export or record can verify an independently
+proposed root. Direct root-space guessing has the same success opportunity in
+both coupled worlds; classical recomputation through the hidden KDF input is
+the charged route event. All descendants remain coherent. Summing the five route partitions
+gives the displayed RootRoute bound; a predeclared-route game uses only its
+$B_r$, or $B_{PQ}^{RO}$ for $PQ$. The two-phase HNDL claim uses $B_{PQ}^Q$ of
+\cref{lem:pq-route-std}.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:first-record}]
+First replace the hidden
+root consistently with \cref{lem:key}, then replace the directional key
+of the challenged record's direction by an independent key under
+EXPAND. In the authenticated-decryption privacy
+simulation, an exact challenge tuple delivered to its partner/clone
+family in its direction performs the real transition, and the reduction
+returns the outcome with the plaintext redacted without asking its AEAD
+oracle to decrypt: on a live pending handle it is the ordinary successful
+Open and promotion, on a retired one \texttt{ErrSessionClosed}, and on a
+promoted receiver Session or an initiator Session success. Every permitted query first performs the
+ordinary handle-lifecycle and usage checks. A retired PendingSession returns
+\texttt{ErrSessionClosed} even for a logged tuple. On a live pending handle, a
+logged valid tuple performs the ordinary successful Open and promotion; the
+resulting Session may open the same logged tuple again because this core layer
+has no replay state. An unlogged tuple follows the real failure path, and the
+first unlogged acceptance is the INT-CTXT event. A permitted failed live
+pending Open neither promotes nor changes the seal log and may be retried, but
+permanently disables the unconfirmed export across copies. The
+challenge delivery is a successful Go Open whose outcome does not depend
+on the hidden bit. Every
+other seal under that key, before or after the challenge and by any
+member of $PC(h)$, is answered through the AEAD encryption oracle; all of
+them are counted in the cap $n_k$ of \cref{ass:symmetric}, so the nonce
+term is unchanged. AES-GCM
+IND-CPA supplies the privacy bit, and reintroducing random nonces contributes
+$\varepsilon_{\mathrm{nonce}}$.
+
+For receiver agreement, \cref{lem:authi} first supplies an honest initiation
+with the same commitment. If the opened first record was not sealed by its
+matching session, successful opening is an AEAD forgery under the replaced
+key. \Cref{lem:otk} makes the resulting agreement injective under STORE.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:confirmation}]
+$\PrekeyFresh$ and \cref{lem:prekey-origin} bind the initiator's public inputs
+to the honest responder epoch. Replace $SK$ and then the responder-to-
+initiator directional key exactly as above. A responder-direction record that
+opens without the exact matching post-promotion receiver seal-log entry is an
+AEAD forgery. Because the core has no reply wire type, this proves origin of
+the accepted tuple, not that it was the receiver's first sent or
+application-designated reply. The implementation returns an initiator Session
+before this event, so the result deliberately makes no online-responder claim
+at initiation time.
+\end{proof}
+
+\begin{proof}[Proof of \cref{lem:export}]
+Condition on the consistently replaced hidden root. Every allowed export input is an
+injectively framed tuple of the export-domain label, suite, transcript hash
+and caller label. HKDF-Expand PRF security makes outputs at distinct tuples
+independent pseudorandom values. A framing or transcript collision contributes
+$\varepsilon_{\mathrm{hash}}$. The challenged label is unavailable for every
+handle in $PC(h)$; distinct labels use the same joint PRF simulation. Reserved
+labels are excluded because they initialize record-layer state and are
+consumed rather than reusable exports. ExportUnconfirmed gets this leaf claim
+but no responder-authentication claim. Its rejected-label path leaves the
+pending handle live; success consumes it across copies, and later
+distinct-label queries require another eligible live handle. Envelope mode is
+not modeled.
+\end{proof}
+
+\begin{proof}[Proof of \cref{thm:main}]
+Correctness is \cref{lem:correctness}. $H_1$ enforces the checked grammar,
+$H_2$--$H_3$ exclude commitment and transcript collisions, $H_4$ supplies
+signature origin, and $H_5$ supplies authenticated prekey origin and
+one-time state consumption through
+\cref{lem:commitment,lem:prekey-origin,lem:authi,lem:otk}. Route selection and
+hidden-input extraction give \cref{lem:key}. Standard key replacement then
+gives \cref{lem:first-record,lem:confirmation,lem:export}. The triangle
+inequality sums adjacent game differences. No secrecy or traffic-origin claim
+retains a root-freshness predicate in the excluded cases below; signature
+authentication and independently applicable state claims retain their own
+premises.
+\end{proof}
+
+\paragraph{Corollaries.}
+\Cref{cor:fs} leaves $C_4$ and optionally $PQ$ true after the named later
+reveals. The classical-forward-secrecy corollary leaves only $C_4$. For
+\cref{cor:hndl}, all classical routes may fail but the $PQ$ route
+remains, so \cref{lem:pq-route-std,lem:first-record} apply with
+post-quantum primitive advantages. The KCI statements select the surviving route at the honest test
+session; responder-side KCI instead follows directly from the uncompromised
+initiator signature. \Cref{prop:rollback} is the negation of STORE's premise,
+not a signature forgery.
+
+\section{Limitations and review obligations}
+\label{sec:limits}
+
+The core theorem gives no secrecy or traffic-origin result requiring a hidden
+root when every $C_i$ and $PQ$ is false. Independently fresh signature
+authentication and state claims may still apply. It excludes the corresponding
+claim when the authenticating identity was compromised before its event, when the
+application trusts the wrong identity, when rollback is allowed but
+injectivity is claimed, or when erased values survive in memory, backups,
+logs or replicas. Acceptance of a validly signed epoch older than one
+already accepted, which a disabled timestamp floor permits within the
+application's maximum age, excludes epoch-recency assurance; it does not by
+itself exclude hidden-root secrecy. The theorem excludes denial of service,
+traffic analysis, timing,
+physical erasure, or the conservative operational milestone that no
+previously compromised live, grace or reserved responder prekey material
+remains selectable before full rotation. Full rotation is not a theorem
+prerequisite for every selected handshake: one may satisfy the complete
+freshness predicate earlier through any certified surviving $C_1$--$C_4$ or
+$PQ$ route without rehabilitating compromised inventory. Record-layer properties require the additional assumptions and
+state invariants in the following parts.
+
+The hybrid content-origin reduction relies on ordinary unforgeability of a surviving signing component, independent keys, correct composite verification and collision resistance of the SHA-512 representative. The classical routes reduce to SDH-X25519 only when the core KDF is a random oracle. On curve inputs SDH-X25519 follows from the stated Gap-DH premise; recognition on twist inputs is assumed. The concrete post-quantum confidentiality route retains the layout-specific DPRF-SHA384 premise of \cref{lem:pq-route-std}. These primitive bounds, the compromise experiment and implementation traceability require independent assessment.
+
+The concrete classical reduction of \cref{lem:classical-vector} leaves
+the joint DH vector-compression gap and the restricted secret-state
+compression gap of \cref{ass:vector} to be bounded.
+SDH-X25519 needs an analysis
+of its oracle answers on twist inputs. DPRF-SHA384 needs a quantified
+analysis of the SHA-384 compression function keyed through its message
+block, in its classical form and in its post-quantum form, whose adversary
+queries the keyed function classically and evaluates the compression
+function itself without restriction, including coherently.
+
+STORE and erasure require deployment evidence for the actual backend,
+replicas, restores, backups and live secret copies. This note gives no
+concrete bit-security estimate: one must first instantiate the multi-user
+factors, oracle limits and nonce sum with deployment bounds. Release evidence
+must identify and hash the exact source archive and normative inputs.

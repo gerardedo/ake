@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Editor / IDE
+*.swp
+*~
+.idea/
+.vscode/
+.claude/settings.local.json
+
+# Go build & coverage artifacts
+/bin/
+*.test
+*.out
+coverage.txt
+
+# Fuzz corpus discovered by `go test -fuzz`, in every package
+**/testdata/fuzz/
+# except the one input of record's FuzzLinkHostilePeer that every run of its
+# seed corpus replays
+!/record/testdata/fuzz/
+/record/testdata/fuzz/*
+!/record/testdata/fuzz/FuzzLinkHostilePeer/
+/record/testdata/fuzz/FuzzLinkHostilePeer/*
+!/record/testdata/fuzz/FuzzLinkHostilePeer/a68359c635604de6

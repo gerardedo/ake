@@ -1,0 +1,192 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Symbolic model of ake-pq-v1. The only handshake is authenticated 4DH with
+   an individually signed hybrid X25519 + ML-KEM one-time prekey. *)
+
+free c: channel.
+
+type exponent.
+type G.
+type pkey.
+type kemsk.
+type kempk.
+type kemct.
+type key.
+type nonce.
+
+const g: G.
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+type mlsecret.
+type edsecret.
+type mlpublic.
+type edpublic.
+type identity.
+fun privateIdentity(mlsecret, edsecret, exponent): identity [data].
+fun publicIdentity(mlpublic, edpublic, G): pkey [data].
+fun mlPublic(mlsecret): mlpublic.
+fun edPublic(edsecret): edpublic.
+letfun publicOf(k: identity) =
+  let privateIdentity(m, e, x) = k in publicIdentity(mlPublic(m), edPublic(e), exp(g,x)).
+letfun xSecret(k: identity) = let privateIdentity(m, e, x) = k in x.
+letfun xPublic(k: pkey) = let publicIdentity(m, e, x) = k in x.
+
+(* Both components cover the same ake-specific RFC 10073 construction with SHA-512 prehash.
+   Framing and hashing are ideal constructors. ML-DSA has fresh coins.
+   The two signature components are publicly separable. *)
+fun representative(bitstring): bitstring.
+fun mlSign(bitstring, mlsecret, bitstring): bitstring.
+fun edSign(bitstring, edsecret): bitstring.
+fun composite(bitstring, bitstring): bitstring [data].
+reduc forall msg: bitstring, m: mlsecret, e: edsecret, r: bitstring, x: G;
+  verify(composite(mlSign(representative(msg),m,r), edSign(representative(msg),e)),
+         msg, publicIdentity(mlPublic(m),edPublic(e),x)) = true.
+letfun sign(msg: bitstring, k: identity) =
+  let privateIdentity(m,e,x) = k in
+  new coins[]: bitstring;
+  composite(mlSign(representative(msg),m,coins), edSign(representative(msg),e)).
+
+fun kempkof(kemsk): kempk.
+fun kemenc(kempk, bitstring): kemct.
+reduc forall sk: kemsk, r: bitstring; kemdec(sk, kemenc(kempkof(sk), r)) = r.
+fun kemss(bitstring, kempk): bitstring.
+
+fun sha(bitstring): bitstring.
+(* sha is SHA-384 throughout, including the two Envelope content hashes. *)
+fun hkdf(bitstring, bitstring): bitstring.
+fun kdfexpand(bitstring, bitstring): key.
+
+fun aenc(key, nonce, bitstring, bitstring): bitstring.
+reduc forall k: key, n: nonce, ad: bitstring, m: bitstring;
+  adec(k, n, ad, aenc(k, n, ad, m)) = m.
+
+const tSPK, tSPKID, tOTK, tHC, tTH, tKDF, tI2R, tR2I, suite: bitstring.
+const adFirst, adReply: bitstring.
+free pubPayload, pubReply: bitstring.
+
+table ekSecrets(exponent).
+table spkSecrets(exponent).
+table otkSecrets(exponent).
+table kemSecrets(kemsk).
+
+event HonestIdentity(pkey).
+event LeakIdentity(pkey).
+event LeakSPK(G).
+event LeakOTK(G).
+event LeakKEM(kempk).
+
+event PrekeySigned(pkey, bitstring, bitstring, bitstring, G).
+event OTKSigned(pkey, bitstring, bitstring, bitstring, bitstring, G,
+                bitstring, G, kempk).
+event InitiatorAccepted(G, pkey, bitstring, bitstring, bitstring, G).
+event InitiatorAcceptedOTK(G, pkey, bitstring, bitstring, bitstring, bitstring,
+                           G, bitstring, G, kempk).
+event InitiatorStarted(G, pkey, pkey, bitstring, bitstring, G, kemct, G, G,
+                       kempk, bitstring, bitstring, bitstring).
+event ReceiverOpened(G, pkey, pkey, bitstring, bitstring, G, kemct, G, G,
+                     kempk, bitstring, bitstring, bitstring).
+event ReceiverGotFirst(G, bitstring).
+event ReceiverReplied(pkey, pkey, bitstring).
+event InitiatorOpenedReply(pkey, pkey, bitstring).
+event TrustedInitiator(bitstring, pkey).
+
+let Initiator(ikA: identity, idA: bitstring, pkB: pkey, payload: bitstring) =
+  in(c, (idB: bitstring, ctx: bitstring, ts: bitstring, spkpub: G,
+         spksig: bitstring, app: bitstring));
+  if verify(spksig, (tSPK, suite, ctx, idB, pkB, ts, spkpub), pkB) = true then
+  let mB = xPublic(pkB) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idB, pkB, ts, spkpub))) in
+  event InitiatorAccepted(mB, pkB, ctx, idB, ts, spkpub);
+  in(c, (otkid: bitstring, otkpub: G, mlpk: kempk, otksig: bitstring));
+  if verify(otksig, (tOTK, suite, ctx, idB, pkB, ts, spkid, spkpub, otkid,
+                     otkpub, mlpk), pkB) = true then
+  event InitiatorAcceptedOTK(mB, pkB, ctx, idB, ts, spkid, spkpub, otkid,
+                             otkpub, mlpk);
+  new ek[]: exponent;
+  insert ekSecrets(ek);
+  new r[]: bitstring;
+  let ekpub = exp(g, ek) in
+  let ct = kemenc(mlpk, r) in
+  let ss = kemss(r, mlpk) in
+  let hc = (tHC, suite, ctx, app, idA, idB, publicOf(ikA), pkB, spkid, spkpub,
+            otkid, otkpub, mlpk, ekpub, ct) in
+  let initsig = sign(hc, ikA) in
+  let th = sha((tTH, hc)) in
+  let ikm = (exp(spkpub, xSecret(ikA)), exp(mB, ek), exp(spkpub, ek),
+             exp(otkpub, ek), ss) in
+  let sk = hkdf(ikm, (tKDF, suite, ctx, app, th)) in
+  let i2r = kdfexpand(sk, tI2R) in
+  let r2i = kdfexpand(sk, tR2I) in
+  event InitiatorStarted(exp(g, xSecret(ikA)), publicOf(ikA), pkB, idA, idB, ekpub, ct,
+                         spkpub, otkpub, mlpk, ctx, app, th);
+  new n1[]: nonce;
+  (* app is public InitialMessage metadata as well as signed/KDF context. *)
+  out(c, (publicOf(ikA), idA, idB, ekpub, ct, spkid, otkid, initsig, n1,
+          aenc(i2r, n1, (th, adFirst), payload), app));
+  in(c, (n2: nonce, c2: bitstring));
+  let reply = adec(r2i, n2, (th, adReply), c2) in
+  event InitiatorOpenedReply(pkB, publicOf(ikA), th).
+
+let Accept4(ikB: identity, idB: bitstring, ctx: bitstring, ts: bitstring,
+            spk: exponent, otk: exponent, mlsk: kemsk, myotkid: bitstring,
+            idAhon: bitstring, pkAhon: pkey, secretR: bitstring) =
+  in(c, (rawA: pkey, idA: bitstring, recipient: bitstring, ekA: G, ct: kemct,
+         spkid: bitstring, otkid: bitstring, initsig: bitstring, n1: nonce,
+         c1: bitstring, app: bitstring));
+  if recipient = idB then
+  if idA = idAhon then
+  if rawA = pkAhon then
+  if otkid = myotkid then
+  let spkpub = exp(g, spk) in
+  let expectedSPKID = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  if spkid = expectedSPKID then
+  let otkpub = exp(g, otk) in
+  let mlpk = kempkof(mlsk) in
+  let hc = (tHC, suite, ctx, app, idA, idB, rawA, publicOf(ikB), spkid, spkpub,
+            otkid, otkpub, mlpk, ekA, ct) in
+  if verify(initsig, hc, rawA) = true then
+  let mA = xPublic(rawA) in
+  let ss = kemss(kemdec(mlsk, ct), mlpk) in
+  let th = sha((tTH, hc)) in
+  let ikm = (exp(mA, spk), exp(ekA, xSecret(ikB)), exp(ekA, spk),
+             exp(ekA, otk), ss) in
+  let sk = hkdf(ikm, (tKDF, suite, ctx, app, th)) in
+  let i2r = kdfexpand(sk, tI2R) in
+  let r2i = kdfexpand(sk, tR2I) in
+  let first = adec(i2r, n1, (th, adFirst), c1) in
+  event ReceiverGotFirst(mA, first);
+  event ReceiverOpened(mA, rawA, publicOf(ikB), idA, idB, ekA, ct, spkpub,
+                       otkpub, mlpk, ctx, app, th);
+  new n2[]: nonce;
+  event ReceiverReplied(publicOf(ikB), rawA, th);
+  out(c, (n2, aenc(r2i, n2, (th, adReply), secretR))).
+
+let Responder(ikB: identity, idB: bitstring, idAhon: bitstring,
+              pkAhon: pkey, secretR: bitstring) =
+  event TrustedInitiator(idAhon, pkAhon);
+  in(c, ctx: bitstring);
+  new spk[]: exponent;
+  new ts[]: bitstring;
+  insert spkSecrets(spk);
+  let spkpub = exp(g, spk) in
+  let spksig = sign((tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub), ikB) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  event PrekeySigned(publicOf(ikB), ctx, idB, ts, spkpub);
+  out(c, (idB, ctx, ts, spkpub, spksig));
+  ! (
+      new otk[]: exponent;
+      new mlsk[]: kemsk;
+      new otkid[]: bitstring;
+      insert otkSecrets(otk);
+      insert kemSecrets(mlsk);
+      let otkpub = exp(g, otk) in
+      let mlpk = kempkof(mlsk) in
+      let otksig = sign((tOTK, suite, ctx, idB, publicOf(ikB), ts, spkid, spkpub, otkid,
+                         otkpub, mlpk), ikB) in
+      event OTKSigned(publicOf(ikB), ctx, idB, ts, spkid, spkpub, otkid, otkpub,
+                      mlpk);
+      out(c, (otkid, otkpub, mlpk, otksig));
+      Accept4(ikB, idB, ctx, ts, spk, otk, mlsk, otkid, idAhon, pkAhon,
+              secretR)
+    ).

@@ -1,0 +1,573 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{End-to-end composition}
+\label{sec:composition}
+
+We can now state the result for the modeled core and record stack without
+pretending that all layers use the same proof method.
+
+\begin{theorem}[End-to-end conditional security]\label{thm:end-to-end}
+Consider honest endpoints that establish a core handshake, consume it into a
+plain Channel or Link, exchange records and perform any finite number of
+rekeys in the no-rollback experiment. Assume, in the model of \cref{def:rom} for the core key derivation, the applicable core assumptions,
+the reserved-export bridge, EXPAND, HMAC-PRF, the CHAIN lemma, the REKEY
+lemma, confirmation PRF security, AES-GCM, HASH, STORE,
+$\mathsf{RSTATE}$, $\mathsf{KSTATE}$, the Driver refinement and
+$\mathsf{LSTATE}$, with every erasure and deployment premise named by the
+challenged claim. Every item invoking a
+REKEY hop additionally requires a certified sufficient input and every
+direct copy determining the output to remain hidden through the terminal
+event, together with the output half that the event uses and its direct
+copies: the epoch root for a record or confirmation claim, the carried half
+for a later transition. Revealing the other half leaves the claim intact. Then:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item every successfully opened application record was sealed by peer state
+  holding the matching direction, epoch and sequence, outside the summed
+  authentication and AEAD advantages, provided that direction, position and
+  every earlier chain, epoch-root, session or rekey value determining it
+  remain fresh; after compromise no future origin claim holds in that
+  direction until a secure rekey;
+\item challenged record plaintexts remain
+  confidential while their message keys, the chain keys at or before their
+  position in their epoch and direction, their epoch root, the hidden value
+  of an eligible anchor and every carried secret between that anchor and the
+  target epoch remain hidden; the target epoch's own carried secret, epoch
+  roots $R_j$ with $0<j<e$ and outputs of classes that were not activated may
+  be revealed;
+\item compromise of an endpoint during epoch
+  $e$ ($\mathsf{RevealChain}$ and $\mathsf{RevealCarried}$), revealing its
+  current chain keys and its carried secret $Q_e$, does not recover erased
+  earlier message keys of epoch $e$ or earlier epochs beyond the applicable
+  epoch, CHAIN and GCM key-recovery terms, while past-record privacy follows
+  through AEAD; it reveals that direction's future until a secure rekey;
+\item a rekey consistently replaces the next
+  epoch root and carried secret when a certified sufficient input and every
+  direct determining copy remain hidden through the later test; each later
+  test needs hidden only the output half it uses and that half's direct
+  copies;
+\item a Link adopts and records peer confirmation only on the authenticated
+  evidence stated by its rules; timeout, resource eviction and a
+  Driver-required rebuild may abandon state without peer evidence, while
+  public \texttt{Link.Rebuild} retains the current channel and seeks beside it,
+  and an authenticated abandoned record has the narrower peer-origin meaning
+  of rule 10; and
+\item two endpoints that adopt from one attempt and its answer adopt the same
+  channel, and recorded peer confirmation implies earlier peer adoption
+  (\cref{lem:link-consistent}); convergence of the two endpoints on one
+  channel is not proved here.
+\end{enumerate}
+Core freshness is evaluated at the final guess. A rekey replacement is chosen
+at derivation, but a later secrecy challenge also requires a sufficient input
+and all direct determining copies to remain hidden through its final guess.
+In the separate forked experiment of \cref{def:rb}, use the sum of the
+fixed-family, final-route masked leaf gaps of \cref{ass:mlink-root}.
+Each selected endpoint overrides one shared base across the initiator and
+restored lives while retaining its actual siblings. With independently drawn
+salts/RNG state and the losses and freshness premises of
+\cref{thm:link-safety}, this supports rejection of one selected post-salt
+cross-life epoch-zero Channel record presented to a receiving life already
+bound to its independently drawn target salt, even though the shared
+$LinkRoot$ repeats deterministically. It excludes the replayed pre-salt
+Session purpose record and the answer frame that carries the salt.
+It does not assert all-position raw-key inequality. A later epoch needs the
+complete rekey anchor continuation and losses identified in
+\cref{thm:link-safety}. An
+initial MLINK anchor may continue through explicitly charged old-input
+rekeys; only a newly selected transition anchor additionally needs a
+rollback-safe fresh-Session bridge.
+Items (i)--(ii) are stated for each
+predeclared record target $t$ and route anchor $a\in\mathcal A(t)$ with
+complete bound $B_{\mathrm{record}}(t,a)$; $B_{\mathrm{record}}(t)$ sums
+that finite population, whose size is linear in the number of rekeys, so
+the bound is polynomial in it.
+Adaptive or existential selection from a finite predeclared set
+$\mathcal T$ costs $\sum_{t\in\mathcal T}B_{\mathrm{record}}(t)$. Item (iii)
+uses its separate exact-key-recovery bound $B_{KR}(t)$ and, for adaptive
+selection, $\sum_{t\in\mathcal T_{KR}}B_{KR}(t)$. Item (v) uses the
+analogous $\sum_{(f,v,a)\in\mathcal U}B_{\mathrm{link}}(f,v,a)$ conversion
+for Link control-origin targets, including the predeclared salt-class
+first-use slot, eventual lower-layer verification slot and route anchor.
+Common terms may be factored only when a joint multi-anchor or
+multi-target game proves that sharing.
+For a Link application or exact-recovery target, $t$ likewise includes the
+adopted Channel life, LinkRoot family and predeclared salt-class first-use
+slot; outer-Link epoch and sequence coordinates alone are not unique.
+For a Link causal-order claim, $\mathcal U$ contains every prerequisite
+verification slot as well as the terminal evidence, and each slot must be
+fresh; otherwise the conclusion is only terminal origin and historical
+possession.
+Every control-nonce term is already inside its selected
+$L_{\mathrm{control}}(f,v,a)$. Factoring those terms requires a proved joint
+nonce game; there is no standalone nonce line in either ledger below. Tag
+uniqueness is a separate optional availability claim, not part of peer origin.
+The unsalted refusal line is
+independent and remains additive; a real-protocol refusal claim also uses the
+reserved refusal-key export bridge. It is never removed by the salted-target
+substitution.
+\end{theorem}
+
+\begin{proof}
+The core theorem supplies consistently hidden descendant leaves and
+\cref{lem:record-export} supplies the consumed initial material.
+\Cref{thm:channel} establishes record properties for epoch zero.
+\Cref{thm:rekey} inductively establishes the root and transition premises for
+each later epoch, after which the Channel theorem applies again.
+\Cref{prop:driver} preserves those transitions through framing and timers, for Drivers constructed over
+quiescent epoch-zero Channels; a Link constructs every Driver so.
+\Cref{thm:link-safety} supplies Link control origin, adoption and rollback
+separation, and \cref{lem:link-consistent} the adoption-consistency clause. Composition adds the adjacent game differences; it does
+not convert a state premise into a cryptographic advantage.
+\end{proof}
+
+\subsection{Consolidated loss ledgers}
+
+The claims of \cref{thm:end-to-end} are stated in two experiments, so their
+losses are kept in two ledgers. Neither ledger is the advantage of one
+composite game. Each line is the complete bound of a separately specified
+selective claim, measured as that claim's game defines it in
+\cref{sec:experiment}: the probability of its bad event for an origin,
+integrity, recovery, refusal or guessing claim, and $|\mathbb E[Y]|$ for a
+left-or-right or real-or-random claim. A ledger total is a budget: it bounds
+the measure of each claim it lists. Adding centred payoffs and event
+probabilities is meaningful only in that sense.
+
+In the no-rollback experiment with STORE,
+\begin{align*}
+\Lambda_{\mathrm{nr}}={}&
+ \sum_{(t,a)\in\mathcal T_{record}}B_{\mathrm{record}}(t,a)
+ +\sum_{(r,a)\in\mathcal T_{KR}}B_{KR}(r,a)\\
+ &+\sum_{(f,v,a)\in\mathcal U_{link}}B_{\mathrm{link}}(f,v,a)
+ +\sum_{c\in\mathcal T_{confirm}}B_{\mathrm{confirm}}(c)\\
+ &+\sum_{h\in\mathcal H_{core}}B_{core}(h)
+ +\sum_{h\in\mathcal H_{refusal}}B_{refusal}(h)
+   +B_{\mathrm{hash,residual}},
+\end{align*}
+and the measure of each claim of items (i)--(vi), and of each standalone core
+or refusal claim, whose targets lie in these populations is at most the sum
+of its own lines, hence at most $\Lambda_{\mathrm{nr}}$.
+
+In the separate rollback experiment without STORE, under MLINK-ROOT, the
+only claim of \cref{thm:end-to-end} stated there is the cross-life
+epoch-zero record rejection of \cref{thm:link-safety}(iv), and
+\[
+\Lambda_{\mathrm{rb}}=\sum_{(h,r)\in\mathcal T_{rb0}}B_{rb0}(h,r).
+\]
+No line moves between the ledgers: the no-rollback bounds use STORE and the
+ordinary core bridge, whose game excludes Restore, while $B_{rb0}$ uses
+the gaps of \cref{ass:mlink-root} for that record's entire continuation.
+For each $(h,r)$ the budget sums the five masked route gaps before adding
+the salt, direction, CHAIN, record and IV terms. The ideal endpoint
+programs one family. A simultaneous replacement of many families would
+need the joint or causal games described after \cref{lem:rb-leaf}.
+In both ledgers every displayed population is finite and
+predeclared. $B_{record}$, $B_{KR}$ and
+$B_{link}$ are the complete per-anchor continuations above; they already
+include their core or fresh bridge, per-transition REKEY-lemma, per-class
+terminal EXPAND, CHAIN, primitive AEAD or key-recovery and target-key IV
+terms, and their single collision charge (\cref{lem:rekey-coll}). Each
+$c\in\mathcal T_{confirm}$ is either a complete $(\kappa,a,old)$ or
+$(\kappa,s,fresh)$ continuation, and $B_{confirm}(c)$ contains that route's
+input bridge, REKEY lemma, EXPAND, the route's single collision charge, CONF
+and guessing endpoint. $B_{rb0}$ is the family-specific epoch-zero
+rollback bound, which keeps the global $\varepsilon_{\mathrm{iv}}$ of
+\cref{prop:record-rollback}, $B_{core}$ the complete standalone core route including both
+KEM-correctness bookends, and each $B_{refusal}(h)$ that family's
+refusal-export bridge, PRF and guessing terms. An existential refusal claim
+over several families sums the finite predeclared set unless a joint bridge
+and PRF game is supplied. $B_{\mathrm{hash,residual}}$ contains only HASH events not
+already present in one of those complete bounds; it excludes the collision
+event of every continuation, which contains the context and commitment
+collisions of its rekey hops and is charged inside that continuation. A
+category absent from every claim a ledger lists is omitted from it.
+
+This form deliberately repeats any ancestor loss appearing in two complete
+selective games. It never factors CHAIN, AEAD, IV, REKEY, core or Link
+terms merely because resources or terminal APIs coincide. A dependency-DAG or
+joint multi-target reduction may remove duplication only by proving the
+common game. A separate tag-uniqueness claim, in the
+no-rollback experiment, adds the line $B_{tag\mbox{-}set}$ to
+$\Lambda_{\mathrm{nr}}$, with
+the complete predeclared fresh tag set and every earlier fixed relevant value
+counted in its selective game's $a_g$.
+Every query, guess, draw or population count used in a guessing or collision
+numerator is a deterministic cap fixed before execution. A proof may instead
+use a counterfactual list or schedule fixed without feedback from the relevant
+secret, success or collision event and take the expectation of that independent
+list's pair count. It never substitutes the expected actual stopped count.
+This convention applies inside every complete Link tag, nonce, IV and
+rollback-population bound. Each
+$\varepsilon_{\mathrm{gcm\mbox{-}kr}}$ is defined for its real random-IV
+transcript; a nonce-respecting INT-CTXT instantiation pays that selective
+game's target-key term $\varepsilon_{\mathrm{iv,tgt}}$. The
+expression is
+parameterized. Quoting a bit-security estimate
+requires deployment bounds for identities, sessions, records, derived steps,
+rekeys, Link lives and adversarial queries.
+
+\subsection{Coverage and evidence}
+
+\begin{center}\scriptsize
+\begin{tabular}{@{}L{.12\linewidth}L{.36\linewidth}L{.42\linewidth}@{}}
+\toprule
+Layer & Argument in this note & Executable evidence and residual gap \\
+\midrule
+Core AKE & Game-based reductions & KATs, separate cross-checks, ProVerif
+models and CryptoVerif games of selected steps; component EUF-CMA, SDH-X25519, the
+random-oracle model of the SDH-X25519 reduction, the alternative
+vector-compression premises and DPRF-SHA384 remain premises \\
+Channel & Computational hybrid plus $\mathsf{RSTATE}$ & Record KAT,
+replay reference fuzzer, mutation and race tests, structural
+\texttt{record.pv}, a bounded three-step CryptoVerif CHAIN game and a
+later-Session game;
+concrete HMAC bounds and refinement remain obligations \\
+Rekey & Two-input hybrid plus $\mathsf{KSTATE}$ & KAT, CryptoVerif games
+of the combiner step with either input hidden, \texttt{rekeyconfirm.pv},
+bounded \texttt{rekeyprocedure.pv}, CryptoVerif confirmation game, model tests and fuzzing; concrete
+HMAC-PRF and SHA-384 collision bounds and unbounded mechanization of the
+procedure remain \\
+Driver & Refinement proposition & Lossy simulation, model tests and fuzzing;
+no mechanically checked refinement or timed liveness proof \\
+Link & Cryptographic reduction, $\mathsf{LSTATE}$ and adoption consistency & Nine
+Link models, selected CryptoVerif continuation games, bounded TLA+ model,
+rule tests, hostile simulator, seeded search and fuzzing; the general rollback leaf gaps,
+unbounded full-rule convergence and Go-to-model refinement remain \\
+Statement signatures & Evolving-PRG and selected-XMSS reduction plus
+$\mathsf{SSTATE}$ & Independent XMSS vectors, component conformance, three
+ProVerif models, one selected-period CryptoVerif game and a bounded TLA+
+state model; concrete SHA-256/XMSS reduction, durable-store refinement and
+physical erasure remain \\
+Evidence scope & --- & ProVerif and Go tests support structural or executable
+behavior under the ProVerif README's modeling choices; they are not reductions
+to the concrete HMAC, HKDF or AES advantages. The CryptoVerif games bound
+selected steps by the advantages of the interfaces they name \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The symbolic models establish their stated structural or bounded claims under
+the modeling choices in the repository's ProVerif README. They do not establish
+the concrete HMAC, HKDF or AES bounds. Tests establish executions and catch
+regressions; they do not prove that every Go trace refines the abstract state
+machines.
+
+The CryptoVerif games in \texttt{formal/cryptoverif/} are mechanized checks of
+selected steps under the interfaces their README states, not a proof of this
+note's theorems. They prove the origin of an SPK at standalone bundle verification, the origin of
+an OTK at its subsequent verification, and non-injective initiator origin at a
+repeatable pre-consumption signature check. Injective initiator origin applies
+to the single successful take for that OTK, assuming a linearizable store.
+The games separately disclose each complementary signing component and the
+identity DH secrets, with an explicit SHA-512 collision interface before the
+injective representative constructor
+(\cref{lem:prekey-origin,lem:authi}). They also prove first-record
+secrecy on the $PQ$ route to an honest ML-KEM key, with $Z_1$--$Z_4$ given to
+the adversary and the key's authentication outside the game
+(\cref{lem:pq-route-std}), proved a second time with CryptoVerif's
+post-quantum library under the conditions its documentation states, which
+mechanizes the first-record confidentiality step of \cref{cor:hndl};
+first-record secrecy on one fixed classical route in the random-oracle model
+(\cref{lem:classical-route}); for one session whose directional keys are
+uniform and known only to the two parties, the integrity part of the receiver
+agreement of \cref{lem:first-record} and the responder confirmation of
+\cref{lem:confirmation}, from AEAD integrity of the first record and of the
+reply alone, without the signature; first-record secrecy on the $C_4$ route
+in the random-oracle model against an adversary given every other core-KDF
+input once the receiver has opened that record, the acceptance order and the
+erasure of $x,o$ being imposed by the game (\cref{cor:fs}); and, for each
+hidden input of \cref{lem:rekey-combiner}, with one hidden key, adaptive
+queries and repeated inputs refused, secrecy of the next carried secret and of
+a record sealed under an expansion of the new epoch root, that is, the
+combiner step composed with EXPAND and AEAD. Additional games check
+mixed Session/Envelope signed-content origin through their shared take,
+one selected derived-key confidentiality path through DPRF-1, DPRF-2 and
+EXPAND, a repeated-query real/ideal derivation of the aggregate core-KDF
+interface from that sequence, a bounded bridge through one ML-KEM transcript,
+directional key and first-record AEAD path, a bounded three-step CHAIN
+instance, rekey-confirmation origin, later core-Session
+record privacy and origin, and selected post-quantum Link-root and salt
+continuations including restored responder lives.
+
+A separate bit game compares the actual selected Link base with one
+independent replacement at an initiating holder and two receiver lives
+decapsulating its exact replay. It exposes the early tag prefix, the real
+refusal sibling, independent receiver salts and one chosen-salt observation
+per holder through a deterministic public function. One additional receiver
+can reveal the real Session root for the same ciphertext and chaining value at
+a distinct $Info$. Its structural witness executes that prescribed schedule.
+
+A second bounded leaf game with no selected-family reveal oracle adds an
+explicit reusable pre-take image, an unavailable post-take image and the
+initiator's final claim before
+publication. An auxiliary branch separately returns its actual root. The game
+marks each successful take before decapsulation and derivation. Four supplied
+admission outcomes gate each selected continuation; the game assumes their
+successful values rather than deriving the ordered Go checks. Its Boolean
+disclosure inputs do not return a selected-family secret. Its later score
+exposes the bookkeeping decision as another output but does not gate or zero
+the bit-secrecy advantage. Separate reachability, schedule and
+unrestricted-predicate games check non-vacuity, the prescribed lifecycle,
+Boolean disclosure/alias bookkeeping and every admission predicate. They do
+not constitute a reveal-aware secrecy reduction. The fixed schedule has four
+core derivations and three decapsulations.
+
+Both bit games use idealized transcript framing, honest KEM correctness and
+the chaining-value KDF equivalence proved and applied with the same oracle
+bodies. Their interface starts at $c_2$, so there is no collision term for
+compressing the four DH words in these games. They cover one fixed
+post-quantum family and bounded observations. They do not provide the adaptive
+five-route, arbitrary-fork and arbitrary-disclosure interface of
+\cref{def:rb}.
+
+Some of those interfaces are stronger than the premises of this note. The authentication game uses separate standard EUF-CMA interfaces for the ML-DSA and Ed25519 routes (\cref{lem:hybrid-euf}) and charges SHA-512 collision resistance before its injective representative constructor. The classical-route and
+$C_4$ games take SDH-X25519 (\cref{ass:sdh}) through prime-order Gap-DH,
+which is stronger on curve inputs, says nothing of twist inputs and models one independent DH endpoint pair. The $PQ$ game
+takes DPRF-SHA384 (\cref{ass:dprf}), EXPAND and HASH as one PRF keyed by the
+KEM secret over the four DH blocks and $Info$; that composed PRF follows from
+the hops of the proof of \cref{lem:pq-route-std} together with HASH for
+distinct DH blocks of equal compression and equal $Info$, and is not a
+CryptoVerif library assumption. In the post-quantum run that PRF, its HASH
+part included, is assumed against a quantum adversary throughout, where
+\cref{cor:hndl} charges HASH in its classical phase. A separate modular game
+checks selected derived-key privacy through DPRF-1, DPRF-2 and ordinary
+EXPAND. A repeated-query, multi-user game derives the aggregate interface
+used by the post-quantum route and selected restored-Link game from that
+sequence against an explicit consistent ideal random-function table. A
+bounded bridge connects the sequence to one real post-quantum first-record
+path, including ML-KEM, the transcript, directional expansion and one
+opening oracle. CryptoVerif does not import the interface game as a lemma into
+the route or Link game; their cross-game connection is the exact key, input
+and output mapping at the aggregate interface. The single-key KDF advantage
+with $q$ queries that the route and Link games charge is instantiated, as a
+handwritten step, by the interface game's bound with one user and $q$
+queries, where $q$ is one more than the number of decryptions per key in the
+route game and $q=1$ in the Link game. The composed bound therefore carries a
+public-DH compression collision term for each key, which the handwritten
+$B_{PQ}^{C}$ does not need, because its selective hops never separate
+distinct DH blocks of equal compression and equal $Info$. Likewise, the
+post-quantum runs of the interface and bridge games assume DPRF-1, DPRF-2,
+EXPAND and the public-DH compression collision interface, and that of the
+selected restored-Link game assumes the aggregate PRF, against a quantum
+adversary throughout, where \cref{cor:hndl} charges HASH only in its
+classical phase. The modular, interface and
+bridge games charge collision resistance of the public-DH compression, the
+rekey games take HASH as a collision statement on HMAC under the adversary's
+input, and the authentication games charge SHA-512 collision resistance before
+the representative constructor; the remaining framed hash inputs are injective
+constructors. Five checked consumers use a one-point interface for the
+48-byte PRK extracted from a uniform hidden 32-byte root: the old-input and
+fresh-input rekey routes, rekey confirmation, a restored-Link route and Link
+salt trials.
+The Extract equivalence uses the two fixed points of \cref{lem:extract32}
+and makes one PRK available to every call for a given root. Its producer
+and consumers share the real and ideal oracle bodies. The bound charges
+the fixed inner compression and DPRF-2 with the root population and
+reduction time for each application. The two rekey-route games apply this switch to the
+new epoch root. The confirmation game retains its separate MAC premise.
+The two Link games also apply the switch under the salted channel roots
+after expanding the base on distinct framed salts. Subsequent expansion
+under each PRK has its own charge. The replay and restored-fork games stop at
+abstract observations of the Link base, while the chaining-value KDF
+equivalence and its direct consumer start from a uniform secret; those games do
+not apply the zero-salt Extract interface. Each route game fixes one route and the
+confirmation game one session; none sums the routes as \cref{lem:key} does,
+and none models store linearizability, physical erasure, the full Envelope
+secrecy/confirmation experiment, the Channel state machine, the Driver, the
+complete Link transition system, byte-level framing or the Go implementation.
+The mixed-mode, later-Session and selected-Link games establish only their
+stated narrow properties.
+
+\subsection{Field-level implementation traceability}
+
+The following map records the field-level traceability. It names
+the proof object, normative specification location, concrete implementation
+and the closest symbolic or executable evidence. The final column is
+supporting evidence only; it does not discharge the computational assumptions.
+
+\begingroup
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{longtable}{@{}L{.18\linewidth}L{.13\linewidth}L{.38\linewidth}L{.22\linewidth}@{}}
+\toprule
+Proof object & Specification & Implementation & Supporting evidence \\
+\midrule
+\endfirsthead
+\toprule
+Proof object & Specification & Implementation & Supporting evidence \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+SPK signature fields & Section 4 &
+\texttt{signedPreKeyInput}, \texttt{verifySignedPreKey} in
+\texttt{prekey.go} & abstracted by \texttt{ake.pvl} \\
+OTK signature fields, including the complete ML-KEM key & Section 5 &
+\texttt{oneTimePreKeyInput}, \texttt{verifyOneTimePreKey} in
+\texttt{prekey.go} & \texttt{auth.pv}, \texttt{fs.pv} \\
+OTK compare-and-swap digest and consumption & Sections 5, 8, 16 &
+\texttt{oneTimePreKeyDigest} in \texttt{prekey.go};
+\texttt{acceptVerified} in \texttt{agree.go} & symbolic store abstraction;
+comparison-bound test, KATs and cross-check \\
+$HC$ and every committed field & Section 6 &
+\texttt{handshakeCommitment} in \texttt{agree.go} &
+\texttt{ake.pvl}, \texttt{auth.pv}, \texttt{unconfirmed.pv} \\
+Initiator signature and $TH$ & Section 6 &
+\texttt{initiateExchange}, \texttt{transcriptHash},
+\texttt{acceptVerified} in \texttt{agree.go} &
+\texttt{auth.pv}, \texttt{insider.pv} \\
+$Z_1$--$Z_5$, ordered $IKM$, zero salt and framed $Info$ & Section 7 &
+\texttt{initiateExchange}, \texttt{acceptVerified}, \texttt{deriveKey};
+\texttt{dh.go}, \texttt{kem.go} &
+\texttt{secrecy.pv}, \texttt{fs.pv}, \texttt{fs\_x25519.pv},
+\texttt{hndl.pv} \\
+Receiver checks, signature-before-take order and OTK erasure & Section 8 &
+\texttt{acceptVerified} and the \texttt{OneTimePreKeyStore} contract &
+\texttt{unconfirmed.pv} query 2 proves receiver-export to initiator-export
+correspondence in a process that does not open the built-in first record;
+concrete forged-handshake no-take test; erasure is a deployment premise \\
+Directional labels, transcript AAD, nonce and first record & Section 9 &
+\texttt{newSession}, \texttt{expandKey}, \texttt{effectiveAAD},
+\texttt{Seal}, \texttt{Open} in \texttt{session.go} &
+\texttt{secrecy.pv}, \texttt{auth.pv} \\
+Associated-data bounds and pre-key refusal & Sections 9, 10, 12--13,
+Appendix A & Session and Channel Seal/Open, \texttt{recordAADBounds},
+\texttt{driverAADTooLong}, \texttt{linkAADTooLong}, constructors &
+checked grammar hop and boundary tests on both word sizes \\
+Export framing and leaves & Section 9 &
+\texttt{exportInto} in \texttt{session.go} &
+\texttt{unconfirmed.pv}; structural record models \\
+Session binding & Section 9 & \texttt{makeSessionBinding} in
+\texttt{agree.go} & symbolic transcript abstraction; binding formula tests \\
+Reserved consuming exports and initial record chains & Sections 9--11 &
+\texttt{consumeExportInto}, \texttt{linkConsumeRecordRoot},
+\texttt{linkConsumeRekeyInput}, \texttt{linkTag}, \texttt{linkConsume},
+\texttt{NewChannel} &
+\texttt{record.pv}; record KAT \\
+Ratchet, record position and random IV & Section 10 & Channel Seal/Open and
+ratchet step in \texttt{record} & \texttt{record.pv}; replay reference fuzzer \\
+Replay window, skipped keys and bounded speculation & Section 10 & Channel
+receive state in \texttt{record} & replay/window model tests and fuzzers \\
+Rekey root, next secret and confirmation tags & Section 11 &
+\texttt{deriveRekeyMaterial}, its HMAC helpers and the Channel rekey
+methods in \texttt{record} & \texttt{record.pv},
+\texttt{rekeyconfirm.pv}, record KAT \\
+Rekey attempts, candidates, superseding, activation and abort & Section 11 &
+Channel rekey state in \texttt{record} & bounded
+\texttt{rekeyprocedure.pv}; model tests and fuzzing \\
+Driver frames, retransmission, opener and loss count & Section 12 &
+\texttt{record.Driver} & lossy simulation, procedure tests and fuzzing \\
+Link exports, salted roots, tags, refusal and purpose records & Section 13 &
+\texttt{record.Link} & Link KAT and Go tests;
+\texttt{linksecret.pv}, \texttt{linkcontrol.pv} and
+\texttt{linkrollback.pv} cover modeled roots, tags and control transitions
+but omit refusal and purpose framing \\
+Link adoption, crossing, confirmation and abandonment & Section 13 &
+\texttt{record.Link} transition methods & bounded Link origin/control models;
+rule tests, hostile simulator and seeded search additionally cover probe
+scheduling and lifetime, which the models exclude \\
+Statement certificate, signed input, evolving state, receipt and successor
+authorization & Section 20 & \texttt{statement.go},
+\texttt{statement\_wire.go}, \texttt{statement\_state.go} and
+\texttt{internal/}\allowbreak\texttt{xmss} & statement KAT and independent
+conformance check; \texttt{statement*.pv},
+\texttt{statement-}\allowbreak\texttt{forward-secure.ocv} and
+\texttt{StatementState.tla} cover their stated bounded abstractions \\
+Compromise boundaries & Section 17 & root and persistent-store tests &
+\texttt{fs.pv}, \texttt{fs\_x25519.pv}, \texttt{hndl.pv},
+\texttt{hndl\_kemleak.pv}, \texttt{rollback.pv} \\
+\end{longtable}
+\endgroup
+
+\subsection{Limits and review obligations}
+
+The following are deliberately outside the positive result:
+\begin{itemize}[leftmargin=*]
+\item a compromised or malicious authenticated peer;
+\item traffic-analysis resistance or concealment of the stable channel tag;
+\item durable replay protection across process loss, unless the application
+  supplies durable state outside this in-memory package;
+\item confidentiality of skipped message keys still retained for out-of-order
+  delivery;
+\item self-healing before a rekey with at least one hidden input;
+\item convergence of the two endpoints on one channel, under any schedule;
+\item physical erasure of Go runtime, hash, HKDF or AES key-schedule copies;
+  and
+\item a numerical concrete-security claim without deployment resource bounds.
+\end{itemize}
+
+This note gives no result for Envelope mode. Its core theorems, initiator
+authentication included, assume that no key they cover is also used for an
+Envelope, and the three symbolic Envelope models in \texttt{formal/proverif/}
+are outside the note. A CryptoVerif game checks only signed-content origin and
+the shared one-time take across Session and Envelope inputs; this note states
+no theorem for that game.
+ExportUnconfirmed receives leaf separation but
+no responder-authentication theorem. A CryptoVerif game checks later
+core-Session record privacy and origin, but those records do not inherit the
+Channel replay/state theorem.
+
+The principal unresolved cryptographic questions are component EUF-CMA, the
+random-oracle idealization of the SDH-X25519 reduction, its twist
+recognition oracles, the alternative concrete vector and secret-state
+compression gaps, DPRF-SHA384 and the fixed inner compression on padded
+32-byte record/Link roots in \cref{ass:root-inner}. The classical
+ideal-cipher diagnostics of \cref{lem:ff-rka,lem:fixed-suffix-ic} do not
+discharge those concrete or quantum premises; the
+two-input rekey combiner rests only on the standard HMAC-PRF and SHA-384
+collision-resistance premises. The note assumes MLINK-ROOT
+(\cref{ass:mlink-root}) and does not derive it. For rollback,
+\cref{lem:rb-leaf} conditionally reduces each fixed leaf gap to two contextual
+core switches, which are assumed premises, and their two export hops, under
+the stated true-key alias simulation, plus an explicit ideal-center
+freshness-mask coupling term. The fixed-$PQ$
+sandwich of \cref{rem:rb-pq} gives the primitive ledger and a separate
+witness-indexed mask term when both endpoint simulators and the corresponding
+ideal-center coupling are available. The bounded restored-fork leaf has no
+selected-family reveal oracle and checks one prescribed instance; its
+companions check Boolean disclosure and alias bookkeeping without proving a
+masked-reveal secrecy statement. The downstream
+salt-table and selected-record hops use the stronger
+derivation-recognizable alias guard $\mathsf{Fresh}_{rb}^{D}$ on each replaced
+root slot, rather than claiming that an Extract or expansion challenge reveals
+the raw selected root. General
+simulations for all forks,
+first-use slots, allowed disclosures and interactive continuations remain
+open for the concrete $PQ$ route and for the four DH routes in either
+core model. A joint all-family replacement would require an additional
+argument beyond the selective sum. The principal systems question
+is an unbounded, mechanically checked proof that the complete Link rule set is
+safe and converges under explicit fairness, and that Go refines its model.
+The bounded temporal abstraction in \texttt{formal/temporal/}
+checks convergence only for the offer/answer/echo/ready/confirmation core of
+two endpoints and the no-loss, weak start and timeout fairness, per-message weak
+fairness and progress-sensitive deadline premises recorded there. It is a
+bounded conditional model of that core; unbounded complete-Link convergence
+with a Go refinement is open. Independent review should challenge those
+assumptions, compromise timing, induction invariants and the implementation
+map.
+
+The SDH-X25519 core bounds use the random oracle of \cref{def:rom}.
+The concrete core alternative of \cref{cor:concrete-root}
+charges the first SHA-384 compression of four possibly unresolved
+products through \cref{ass:vector}, followed by three symmetric
+primitive hops and their inverses. Its concrete hardness is open.
+
+This is a project-maintained conditional technical note. It is not a
+publication submission, peer-reviewed result, independent cryptographic
+review, security audit, formal certification or FIPS validation. Every change
+to framing, labels, derivations, state transitions or timer rules changes the
+corresponding proof target and requires this note and its executable evidence
+to be checked again.
+
+Release evidence should use the following mechanically checkable form in a
+detached record beside the source archive and PDF. The \texttt{note} field is
+the SHA-256 digest of the final PDF bytes; the populated record is not embedded
+in either artifact it hashes.
+\begin{quote}\small\ttfamily
+release: RELEASE-ID\\
+source-archive: sha256:\ldots\\
+note: sha256:\ldots\\
+spec: sha256:\ldots\\
+core-kat: sha256:\ldots\\
+models: sha256:\ldots\\
+games: sha256:\ldots\\
+temporal: sha256:\ldots
+\end{quote}

@@ -1,0 +1,139 @@
+(* expect: true true true true true true false false false false false false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Rekey confirmation exchange. Each endpoint stages a next-epoch root from the
+   carried rekey secret and one fresh handshake root. The initiator sends the
+   confirmation for its direction together with its attempt number; the
+   responder verifies it against its staged root and only then sends the
+   reply for its own direction; the initiator verifies the reply.
+
+   The attempt number is bound into both confirmations. Here the attacker
+   chooses it for the initiator and supplies it to the responder, so the
+   results do not depend on how attempts are numbered.
+
+   The confirmations travel on the public channel here: the attacker reads,
+   drops, replaces and reflects them freely. That is the exchange a Driver
+   performs, which carries them in control frames that are not sealed, and a
+   stronger adversary than the permitted alternative of carrying them inside
+   the old authenticated record epoch. The results do not depend on that
+   epoch's keys.
+
+   Two fresh roots stand for crossed handshakes: either endpoint may stage
+   either one, any number of times (an aborted stage followed by another).
+
+   The stage/activate/abort state machine, the ordering of attempts by number,
+   the grace counter and epochs beyond the first are not modelled here.
+   rekeyprocedure.pv models the first two for a bounded number of attempts;
+   the Go tests and fuzz targets cover the rest. *)
+
+const recI2R, recR2I, recEpoch1: bitstring.
+const caseNone, caseOld, caseFresh, caseBoth: bitstring.
+fun recroot(bitstring): key [private].
+fun recrekeychain(key): key.
+fun recrekeyroot(key, key, bitstring): key.
+fun recconfirm(key, bitstring, bitstring, bitstring): bitstring.
+
+event InitiatorStaged(bitstring, key).
+event ResponderStaged(bitstring, key).
+event InitiatorVerified(bitstring, key).
+event ResponderVerified(bitstring, key).
+
+(* With both rekey inputs secret, a verification succeeds only if the peer
+   staged the same root: crossed handshakes and reflected values are refused. *)
+query r: key;
+  event(InitiatorVerified(caseNone, r)) ==> event(ResponderStaged(caseNone, r)).
+query r: key;
+  event(ResponderVerified(caseNone, r)) ==> event(InitiatorStaged(caseNone, r)).
+
+(* The same holds after the carried rekey secret is disclosed, as long as the
+   fresh handshake roots stay secret. *)
+query r: key;
+  event(InitiatorVerified(caseOld, r)) ==> event(ResponderStaged(caseOld, r)).
+query r: key;
+  event(ResponderVerified(caseOld, r)) ==> event(InitiatorStaged(caseOld, r)).
+
+(* The mirror case: the fresh handshake roots are disclosed, and endpoints also
+   stage fresh roots the attacker chooses, as after a stolen identity key runs
+   its own handshake. The carried rekey secret stays secret. *)
+query r: key;
+  event(InitiatorVerified(caseFresh, r)) ==> event(ResponderStaged(caseFresh, r)).
+query r: key;
+  event(ResponderVerified(caseFresh, r)) ==> event(InitiatorStaged(caseFresh, r)).
+
+(* Control: once both rekey inputs are disclosed the attacker computes the
+   root and forges the peer's confirmation. *)
+query r: key;
+  event(InitiatorVerified(caseBoth, r)) ==> event(ResponderStaged(caseBoth, r)).
+
+(* Reachability guards. Every verification event that a query above has as
+   its premise is reachable, for both roles in each case. *)
+query r: key; event(InitiatorVerified(caseNone, r)).
+query r: key; event(ResponderVerified(caseNone, r)).
+query r: key; event(InitiatorVerified(caseOld, r)).
+query r: key; event(InitiatorVerified(caseFresh, r)).
+query r: key; event(InitiatorVerified(caseBoth, r)).
+query r: key; event(ResponderVerified(caseOld, r)).
+query r: key; event(ResponderVerified(caseFresh, r)).
+
+let StageInitiator(kase: bitstring, rekey: key, fresh: key) =
+  let root = recrekeyroot(rekey, fresh, recEpoch1) in
+  in(c, attempt: bitstring);
+  event InitiatorStaged(kase, root);
+  out(c, (attempt, recconfirm(root, recEpoch1, attempt, recI2R)));
+  in(c, reply: bitstring);
+  if reply = recconfirm(root, recEpoch1, attempt, recR2I) then
+  event InitiatorVerified(kase, root).
+
+let StageResponder(kase: bitstring, rekey: key, fresh: key) =
+  let root = recrekeyroot(rekey, fresh, recEpoch1) in
+  event ResponderStaged(kase, root);
+  in(c, (attempt: bitstring, peer: bitstring));
+  if peer = recconfirm(root, recEpoch1, attempt, recI2R) then
+  event ResponderVerified(kase, root);
+  out(c, recconfirm(root, recEpoch1, attempt, recR2I)).
+
+let Endpoints(kase: bitstring, rekey: key, fresh1: key, fresh2: key) =
+    (! StageInitiator(kase, rekey, fresh1))
+  | (! StageInitiator(kase, rekey, fresh2))
+  | (! StageResponder(kase, rekey, fresh1))
+  | (! StageResponder(kase, rekey, fresh2)).
+
+process
+  (
+    new seedN: bitstring; new freshN1: bitstring; new freshN2: bitstring;
+    let rekeyN = recrekeychain(recroot(seedN)) in
+    Endpoints(caseNone, rekeyN, recroot(freshN1), recroot(freshN2))
+  )
+  |
+  (
+    new seedO: bitstring; new freshO1: bitstring; new freshO2: bitstring;
+    let rekeyO = recrekeychain(recroot(seedO)) in
+    (
+      Endpoints(caseOld, rekeyO, recroot(freshO1), recroot(freshO2))
+    | out(c, rekeyO)
+    )
+  )
+  |
+  (
+    new seedF: bitstring; new freshF1: bitstring; new freshF2: bitstring;
+    let rekeyF = recrekeychain(recroot(seedF)) in
+    let rootF1 = recroot(freshF1) in
+    let rootF2 = recroot(freshF2) in
+    (
+      Endpoints(caseFresh, rekeyF, rootF1, rootF2)
+    | out(c, (rootF1, rootF2))
+    | (! in(c, chosenI: key); StageInitiator(caseFresh, rekeyF, chosenI))
+    | (! in(c, chosenR: key); StageResponder(caseFresh, rekeyF, chosenR))
+    )
+  )
+  |
+  (
+    new seedB: bitstring; new freshB1: bitstring; new freshB2: bitstring;
+    let rekeyB = recrekeychain(recroot(seedB)) in
+    let rootB1 = recroot(freshB1) in
+    let rootB2 = recroot(freshB2) in
+    (
+      Endpoints(caseBoth, rekeyB, rootB1, rootB2)
+    | out(c, (rekeyB, rootB1, rootB2))
+    )
+  )

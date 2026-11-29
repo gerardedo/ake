@@ -1,0 +1,11 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* Producer for the repeated-query (C2, Info) equivalence. *)
+proof {
+  crypto prf(InnerDPRF) **;
+  crypto fixed_outer **;
+  crypto prf(CoreExpand) **;
+  simplify;
+  success
+}
+define(`PROVE_CHAINING_KDF')dnl
+include(`assumptions/pq-kdf-chaining.ocvl')

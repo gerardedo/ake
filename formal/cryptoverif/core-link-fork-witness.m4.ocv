@@ -1,0 +1,56 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/link-fork-schedule.ocvl')
+const OriginalFields: transcript_fields_t.
+const ChangedFields: transcript_fields_t.
+equation OriginalFields <> ChangedFields.
+proof { simplify; remove_assign useless; simplify; merge_branches; success }
+equivalence
+ (Witness(c2:chaining_t, trial:salt_t, challenge_bit:bool,
+      claim_wins:bool, use_after:bool, match_target:bool, test_bit:bool,
+      pre_disclose:bool, final_disclose:bool, reveal_first:bool,
+      reveal_second:bool, reveal_init:bool) :=
+    let target_fields = if match_target then OriginalFields else ChangedFields in
+    let expected = claim_wins && not(use_after) && match_target && test_bit &&
+        not(pre_disclose) && not(final_disclose) && not(reveal_first) &&
+        not(reveal_second) && not(reveal_init) in
+    let selected_fields = OriginalFields in let other_fields = ChangedFields in
+    ENROLL
+    SAVE_BEFORE
+    BIRTH(`
+      let presented_other = ciphertext in
+      OFF_FAMILY
+      INIT_LINK
+      let first_image = before_image in let presented_first = ciphertext in
+      FIRST_ROOT
+      FIRST_LINK(true,true,true,true)
+      LOG_FIRST
+      SAVE_AFTER
+      let next_image = if use_after then after_image else before_image in
+      ON_RESTORE(`
+        let presented_second = ciphertext in
+        SECOND_ROOT
+        SECOND_LINK(true,true,true,true)
+        LOG_SECOND
+        let p1 = ROUND1(trial) in
+        LOG_INIT
+        let p2 = ROUND2(trial) in
+        LOG_FINAL_ROUTE
+        get Spent(=AuxiliaryLife) in get Spent(=Life1) in get Spent(=Life2) in
+        let reference_probe = ObserveBase(init_base, trial) in
+        let consistent = init_root = first_root && init_root = second_root &&
+          p1 = (reference_probe, reference_probe, reference_probe) && p2 = p1 &&
+          TAG(init_root) = TAG(first_root) && TAG(first_root) = TAG(second_root) &&
+          REFUSAL(init_root) = REFUSAL(first_root) && REFUSAL(first_root) = REFUSAL(second_root) &&
+          other_root = DeriveCore(shared, c2, KDFInfo(KEMPublic(key_seed), ciphertext, ChangedFields)) &&
+          other_base = SessionExpand(other_root, BaseLabel) in
+        let expected_live = expected && other_root <> second_root &&
+          other_base <> SessionExpand(second_root, BaseLabel) &&
+          other_base <> (if challenge_bit then SessionExpand(second_root, BaseLabel) else replacement) in
+        FINAL_MASK(`return(consistent && test_bit = expected_live)',
+                   `return(consistent && not(expected_live))')
+      ',`return(not(expected))')
+    ',`return(not(expected))'))
+ (Witness(c2:chaining_t, trial:salt_t, challenge_bit:bool,
+      claim_wins:bool, use_after:bool, match_target:bool, test_bit:bool,
+      pre_disclose:bool, final_disclose:bool, reveal_first:bool,
+      reveal_second:bool, reveal_init:bool) := return(true)).

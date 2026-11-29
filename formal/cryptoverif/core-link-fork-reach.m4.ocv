@@ -1,0 +1,48 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/link-fork-schedule.ocvl')
+const OriginalFields: transcript_fields_t.
+const ChangedFields: transcript_fields_t.
+equation OriginalFields <> ChangedFields.
+proof {
+  (* On the prescribed replay inputs honest decapsulation reduces to the
+     encapsulation projection. CV verifies both reuses of the same pair. *)
+  replace 26 "v_3";
+  replace 47 "v_3";
+  crypto ind_cca2(Encap) [variables: key_seed -> seed, kseed -> kseed_1];
+  crypto chaining_kdf **;
+  crypto prf(SessionExpand) **;
+  simplify;
+  success
+}
+equivalence
+ (Reach(c2:chaining_t, trial:salt_t, challenge_bit:bool) :=
+    let claim_wins = true in let target_fields = OriginalFields in
+    let pre_disclose = false in let final_disclose = false in
+    let reveal_first = false in let reveal_second = false in let reveal_init = false in
+    let selected_fields = OriginalFields in let other_fields = ChangedFields in
+    ENROLL
+    SAVE_BEFORE
+    BIRTH(`
+      let presented_other = ciphertext in
+      OFF_FAMILY
+      INIT_LINK
+      let first_image = before_image in let presented_first = ciphertext in
+      FIRST_ROOT
+      FIRST_LINK(true,true,true,true)
+      LOG_FIRST
+      SAVE_AFTER
+      let next_image = before_image in
+      ON_RESTORE(`
+        let presented_second = ciphertext in
+        SECOND_ROOT
+        SECOND_LINK(true,true,true,true)
+        LOG_SECOND
+        let p1 = ROUND1(trial) in
+        LOG_INIT
+        let p2 = ROUND2(trial) in
+        LOG_FINAL_ROUTE
+        FINAL_MASK(`return(p1 = p2)', `return(false)')
+      ',`return(false)')
+    ',`return(false)')
+ )
+ (Reach(c2:chaining_t, trial:salt_t, challenge_bit:bool) := return(true)).

@@ -1,0 +1,51 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* One PQ family, one initiating holder, two restored receivers of the
+   exact replay, and one further receiver of the same ciphertext with
+   distinct transcript fields. Only the base used by the selected family
+   changes across the two worlds. All callers observe real siblings.
+   ObserveBase is a public deterministic continuation with one salt input. *)
+include(`assumptions/link-replay.ocvl')
+query secret challenge_bit [cv_bit].
+proof {
+  crypto ind_cca2(Encap) [variables: key_seed -> seed, kseed -> kseed_1];
+  crypto chaining_kdf **;
+  crypto prf(SessionExpand) **;
+  simplify;
+  merge_branches;
+  success
+}
+
+define(`RESTORED_RECEIVER',`Take$1(presented$1: kem_ciphertext_t) :=
+  WITH_REPLAY_SECRET(shared$1, presented$1, ciphertext, key_seed) (
+    let root$1 = DeriveCore(shared$1, c2, info) in
+    let tag$1 = TagPrefix(SessionExpand(root$1, TagLabel)) in
+    let refusal$1 = SessionExpand(root$1, RefusalLabel) in
+    let base$1 = if challenge_bit then SessionExpand(root$1, BaseLabel)
+                 else replacement in
+    salt$1 <-R salt_t;
+    COMPLETE_LIFE(Life$1)
+    return((salt$1, tag$1, refusal$1));
+    Probe$1(trial$1: salt_t) := return(ObserveBase(base$1, trial$1))
+  )')dnl
+
+process
+  Start(c2: chaining_t, selected_fields: transcript_fields_t) :=
+    challenge_bit <-R bool;
+    replacement <-R leaf_t;
+    key_seed <-R keypairseed_t;
+    let EncapPair(shared: kem_secret_t, ciphertext: kem_ciphertext_t) =
+      Encap(KEMPublic(key_seed)) in
+    let info = KDFInfo(KEMPublic(key_seed), ciphertext, selected_fields) in
+    let root = DeriveCore(shared, c2, info) in
+    let base = if challenge_bit then SessionExpand(root, BaseLabel)
+               else replacement in
+    return((KEMPublic(key_seed), ciphertext, TagPrefix(SessionExpand(root, TagLabel))));
+    (
+      (InitiatorProbe(trial: salt_t) := return(ObserveBase(base, trial)))
+      | (RESTORED_RECEIVER(1))
+      | (RESTORED_RECEIVER(2))
+      | (RevealOther(presented: kem_ciphertext_t, other_fields: transcript_fields_t) :=
+           WITH_REPLAY_SECRET(other_shared, presented, ciphertext, key_seed)
+             WITH_OTHER_ROOT(other_fields, other_shared) return(other_root))
+      | (CheckBoth() := WITH_BOTH_LIVES return(true))
+    ).

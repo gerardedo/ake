@@ -1,0 +1,160 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Old-input game of ake's rekey combiner.
+
+   The carried rekey secret Q is hidden.  The rekey context X is fixed for
+   the game, and the adversary makes up to NRekeys queries, each with a
+   fresh handshake input H of its choice.  A repeated H is refused, so no
+   two records are sealed under one epoch key; the note's game answers a
+   repeated input with the same output.  The symmetric companion model
+   keeps H hidden and exposes Q.
+*)
+
+proof {
+  crypto prf(HiddenMAC) **;
+  crypto remove_xor(Xor48) *;
+  crypto prf(CombinedMAC) **;
+  crypto root_extract32 **;
+  crypto prf(ExpandEpoch) **;
+  simplify;
+  crypto ind_cpa(SealEpochRecord) **;
+  success
+}
+
+(* secret_t is a 32-byte root, chain or export. mac_t is a full 48-byte HMAC-SHA384 output. *)
+type secret_t [fixed,large].
+type mac_t [fixed,large].
+type context_t [bounded].
+type mac_input_t [bounded].
+type output_label_t [fixed].
+type epoch_expand_input_t [bounded].
+type confirmation_context_t [bounded].
+
+fun CQInput(context_t): mac_input_t [data].
+fun CHInput(context_t): mac_input_t [data].
+fun TQInput(mac_t): mac_input_t [data].
+fun THInput(mac_t): mac_input_t [data].
+equation forall context: context_t, value: mac_t;
+  CQInput(context) <> TQInput(value).
+equation forall context: context_t, value: mac_t;
+  CHInput(context) <> THInput(value).
+
+(* HMAC keyed by the hidden, uniformly generated carried secret Q. *)
+proba AdvHiddenMAC.
+expand PRF(secret_t, mac_input_t, mac_t, HiddenMAC, AdvHiddenMAC).
+
+(*
+   HMAC under the adversary-chosen H is a public deterministic function.
+   The collision statement is the HASH premise for its commitment: two
+   distinct keys give equal outputs on one message only with probability
+   PExposedCollision.  As in the computational note, this unkeyed statement
+   is collision resistance read as the absence of a known collision.
+*)
+fun ExposedMAC(secret_t, mac_input_t): mac_t.
+proba PExposedCollision.
+collision forall k1: secret_t, k2: secret_t, m: mac_input_t;
+  return(ExposedMAC(k1, m) = ExposedMAC(k2, m))
+  <=(PExposedCollision)=> return(k1 = k2).
+param NRekeys.
+
+expand Xor(mac_t, Xor48, Zero48).
+
+const EpochRootLabel: output_label_t.
+const NextSecretLabel: output_label_t.
+equation EpochRootLabel <> NextSecretLabel.
+proba AdvCombinedMAC.
+expand PRF(mac_t, output_label_t, secret_t, CombinedMAC, AdvCombinedMAC).
+
+fun RecordInput(context_t): epoch_expand_input_t [data].
+fun ConfirmationInput(
+  confirmation_context_t
+): epoch_expand_input_t [data].
+equation forall context: context_t, confirmation: confirmation_context_t;
+  RecordInput(context) <> ConfirmationInput(confirmation).
+define(`ROOT32_TYPE',`secret_t')dnl
+define(`PRK48_TYPE',`mac_t')dnl
+include(`assumptions/root-extract32.ocvl')
+
+proba AdvExpandEpoch.
+expand PRF(
+  mac_t,
+  epoch_expand_input_t,
+  secret_t,
+  ExpandEpoch,
+  AdvExpandEpoch
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type aad_t [bounded].
+proba AdvRecordCPA.
+proba AdvRecordIntegrity.
+expand AEAD_nonce(
+  secret_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealEpochRecord,
+  OpenEpochRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvRecordCPA,
+  AdvRecordIntegrity
+).
+
+type challenge_t [bounded].
+fun Challenge(secret_t, nonce_t, ciphertext_t): challenge_t [data].
+const ChallengeFailure: challenge_t.
+equation forall confirmation: secret_t, nonce: nonce_t,
+  ciphertext: ciphertext_t;
+  Challenge(confirmation, nonce, ciphertext) <> ChallengeFailure.
+
+query secret challenge_bit [cv_bit].
+query secret next_rekey_secret.
+
+process
+  Initialize(context: context_t) :=
+    challenge_bit <-R bool;
+    carried_secret <-R secret_t;
+    return();
+
+    foreach rekey <= NRekeys do
+    RekeyAndSeal(
+      exposed_input: secret_t,
+      m0: plaintext_t,
+      m1: plaintext_t,
+      aad: aad_t,
+      confirmation_context: confirmation_context_t
+    ) :=
+      find earlier <= NRekeys suchthat
+        defined(exposed_input[earlier], combined[earlier]) &&
+        exposed_input[earlier] = exposed_input
+      then return(ChallengeFailure) else
+      if PlaintextLength(m0) = PlaintextLength(m1) then (
+        let cq = HiddenMAC(carried_secret, CQInput(context)) in
+        let ch = ExposedMAC(exposed_input, CHInput(context)) in
+        let tq = HiddenMAC(carried_secret, TQInput(ch)) in
+        let th = ExposedMAC(exposed_input, THInput(cq)) in
+        let combined: mac_t = Xor48(tq, th) in
+        let epoch_root = CombinedMAC(combined, EpochRootLabel) in
+        let next_rekey_secret: secret_t = CombinedMAC(
+          combined,
+          NextSecretLabel
+        ) in
+        let epoch_prk = Extract32(epoch_root) in
+        let record_key = ExpandEpoch(epoch_prk, RecordInput(context)) in
+        let confirmation = ExpandEpoch(
+          epoch_prk,
+          ConfirmationInput(confirmation_context)
+        ) in
+        nonce <-R nonce_t;
+        let ciphertext = SealEpochRecord(
+          if_fun(challenge_bit, m0, m1),
+          aad,
+          record_key,
+          nonce
+        ) in
+        return(Challenge(confirmation, nonce, ciphertext))
+      ) else return(ChallengeFailure)

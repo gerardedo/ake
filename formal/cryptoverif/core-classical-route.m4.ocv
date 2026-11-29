@@ -1,0 +1,249 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Fixed classical hidden-input route for the ake first record.
+
+   This is the prime-order ideal-group specialization of one of C1--C4.
+   The adversary receives both route public keys, both DDH-recognition
+   interfaces, every other core input, and a first-record opening oracle
+   under the selected route's honest public keys; openings under other peer
+   keys are represented by the recognition oracles.  The selected route is
+   fixed before the game.  The exact X25519 curve/twist step remains the
+   computational note's SDH-X25519 premise.
+
+   The opening oracle refuses every sealed challenge tuple, so the
+   correspondence query states that no forgery is ever opened.
+*)
+
+proof {
+  remove_assign binder route_a_public;
+  remove_assign binder route_b_public;
+  crypto rom(CoreHash);
+  crypto gdh(RouteDH) [variables: route_a -> a, route_b -> b .];
+  crypto prf(ExpandI2R) **;
+  crypto int_ctxt(SealFirstRecord) **;
+  simplify;
+  crypto ind_cpa(SealFirstRecord) **;
+  success
+}
+
+type route_scalar_t [fixed,large].
+type route_public_t [bounded,large].
+
+expand DH_basic(
+  route_public_t,
+  route_scalar_t,
+  RouteGenerator,
+  RouteDH,
+  RouteDHIdeal,
+  RouteScalarMultiply
+).
+
+proba RoutePublicCollision1.
+proba RoutePublicCollision2.
+expand DH_proba_collision(
+  route_public_t,
+  route_scalar_t,
+  RouteGenerator,
+  RouteDH,
+  RouteDHIdeal,
+  RouteScalarMultiply,
+  RoutePublicCollision1,
+  RoutePublicCollision2
+).
+
+proba AdvGDH.
+proba RouteRerandomizationDistance.
+include(`assumptions/prime-order-gdh.ocvl')
+expand GDH_PRIME_ORDER(
+  route_public_t,
+  route_scalar_t,
+  RouteGenerator,
+  RouteDH,
+  RouteDHIdeal,
+  RouteScalarMultiply,
+  AdvGDH,
+  RouteRerandomizationDistance
+).
+
+type hash_key_t [fixed].
+type session_root_t [fixed,large].
+(*
+   CoreHash is the random oracle restricted to the public transcript and Info
+   fixed before this route game.  Its explicit input is therefore only the
+   selected DH product.  A different public transcript is a different fixed
+   route instance; the adaptive theorem outside this model sums those losses.
+*)
+expand ROM_hash_large(
+  hash_key_t,
+  route_public_t,
+  session_root_t,
+  CoreHash,
+  CoreHashOracle,
+  NCoreHashQueries
+).
+
+type direction_label_t [fixed].
+const I2RLabel: direction_label_t.
+type record_key_t [fixed,large].
+proba AdvExpandI2R.
+expand PRF(
+  session_root_t,
+  direction_label_t,
+  record_key_t,
+  ExpandI2R,
+  AdvExpandI2R
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type effective_aad_t [bounded].
+proba AdvAEADCPA.
+proba AdvAEADIntegrity.
+expand AEAD_nonce(
+  record_key_t,
+  plaintext_t,
+  ciphertext_t,
+  effective_aad_t,
+  nonce_t,
+  SealFirstRecord,
+  OpenFirstRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvAEADCPA,
+  AdvAEADIntegrity
+).
+
+type challenge_t [bounded].
+fun Challenge(nonce_t, ciphertext_t): challenge_t [data].
+const ChallengeFailure: challenge_t.
+equation forall nonce: nonce_t, ciphertext: ciphertext_t;
+  Challenge(nonce, ciphertext) <> ChallengeFailure.
+
+type open_result_t [bounded].
+fun OpenSome(plaintext_t): open_result_t [data].
+const OpenNone: open_result_t.
+equation forall plaintext: plaintext_t; OpenSome(plaintext) <> OpenNone.
+
+type challenge_context_t [bounded].
+fun ChallengeContext(effective_aad_t): challenge_context_t [data].
+
+table ClassicalChallenges(
+  route_public_t,
+  route_public_t,
+  nonce_t,
+  ciphertext_t,
+  challenge_context_t
+).
+
+event ClassicalRecordSealed(
+  nonce_t,
+  ciphertext_t,
+  challenge_context_t
+).
+event ClassicalRecordOpened(
+  nonce_t,
+  ciphertext_t,
+  challenge_context_t
+).
+
+param NChallengesPerRoute.
+param NDecryptionsPerRoute.
+param NRecognitionsA.
+param NRecognitionsB.
+
+query secret challenge_bit [cv_bit].
+query forall nonce: nonce_t, ciphertext: ciphertext_t,
+  context: challenge_context_t;
+  event(ClassicalRecordOpened(nonce, ciphertext, context)) ==>
+  event(ClassicalRecordSealed(nonce, ciphertext, context)).
+
+process
+  Initialize() :=
+    challenge_bit <-R bool;
+    core_hash_key <-R hash_key_t;
+    route_a <-R route_scalar_t;
+    route_b <-R route_scalar_t;
+    route_a_public <- RouteDH(RouteGenerator, route_a);
+    route_b_public <- RouteDH(RouteGenerator, route_b);
+    return((route_a_public, route_b_public));
+    (
+      (run CoreHashOracle(core_hash_key)) |
+      (foreach challenge <= NChallengesPerRoute do
+       SealFirst(
+         m0: plaintext_t,
+         m1: plaintext_t,
+         effective_aad: effective_aad_t
+       ) :=
+         if PlaintextLength(m0) = PlaintextLength(m1) then (
+           let route_secret = RouteDH(route_b_public, route_a) in
+           let root = CoreHash(core_hash_key, route_secret) in
+           let record_key = ExpandI2R(root, I2RLabel) in
+           nonce <-R nonce_t;
+           let ciphertext = SealFirstRecord(
+             if_fun(challenge_bit, m0, m1),
+             effective_aad,
+             record_key,
+             nonce
+           ) in
+           let challenge_context = ChallengeContext(effective_aad) in
+           insert ClassicalChallenges(
+             route_a_public,
+             route_b_public,
+             nonce,
+             ciphertext,
+             challenge_context
+           );
+           event ClassicalRecordSealed(
+             nonce,
+             ciphertext,
+             challenge_context
+           );
+           return(Challenge(nonce, ciphertext))
+         ) else return(ChallengeFailure)
+      ) |
+      (foreach decryption <= NDecryptionsPerRoute do
+       OpenFirst(
+         nonce: nonce_t,
+         ciphertext: ciphertext_t,
+         effective_aad: effective_aad_t
+       ) :=
+         let challenge_context = ChallengeContext(effective_aad) in
+         get ClassicalChallenges(
+           =route_a_public,
+           =route_b_public,
+           =nonce,
+           =ciphertext,
+           =challenge_context
+         ) in return(OpenNone)
+         else (
+           let route_secret = RouteDH(route_a_public, route_b) in
+           let root = CoreHash(core_hash_key, route_secret) in
+           let record_key = ExpandI2R(root, I2RLabel) in
+           let PlaintextSome(plaintext: plaintext_t) = OpenFirstRecord(
+             ciphertext,
+             effective_aad,
+             record_key,
+             nonce
+           ) in (
+             event ClassicalRecordOpened(
+               nonce,
+               ciphertext,
+               challenge_context
+             );
+             return(OpenSome(plaintext))
+           )
+           else return(OpenNone)
+         )
+      ) |
+      (foreach recognition_a <= NRecognitionsA do
+       RecognizeA(
+         input_public: route_public_t,
+         candidate: route_public_t
+       ) := return(candidate = RouteDH(input_public, route_a))) |
+      (foreach recognition_b <= NRecognitionsB do
+       RecognizeB(
+         input_public: route_public_t,
+         candidate: route_public_t
+       ) := return(candidate = RouteDH(input_public, route_b)))
+    )

@@ -1,0 +1,14 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* An adversary can read both reference values, then compare the second
+   read on the same handle with the first in each world. *)
+include(`assumptions/root-extract32.ocvl')
+proof { simplify; success }
+equivalence
+  (OpenRoot() :=
+     root <-R root32_t; prk <-R prk48_t; return();
+     First() := let first = Extract32(root) in return(first, prk);
+     Again() := return(Extract32(root) = first && RepeatPRK(prk) = prk))
+  (OpenRoot() :=
+     root <-R root32_t; prk <-R prk48_t; return();
+     First() := return(Extract32(root), prk);
+     Again() := return(true)).

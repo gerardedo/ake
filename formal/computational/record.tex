@@ -1,0 +1,584 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Record Channel and symmetric ratchet}
+\label{sec:record}
+
+This part composes the core theorem with the consuming record export. It is a
+computational argument for the concrete HMAC-SHA384 and AES-256-GCM
+construction, conditional on HMAC-PRF, HASH and the other premises named, and on the
+record transition invariant. It is not a claim that ProVerif's ideal functions
+prove the concrete construction.
+
+\subsection{Reserved-export bridge}
+
+For an admissible matching handle let
+\[
+R_0=\mathsf{ConsumeRecordRoot}(h).
+\]
+Link instead uses the proof-level joint operation
+$\mathsf{ConsumeLinkExports}(h)$ for its channel-tag material, refusal key and
+Link root. This abstracts the implementation's internal \texttt{linkConsume},
+which calls \texttt{exportInto} three times under one Session lock and then
+closes the Session; it is not a public Go function. The internal nonconsuming
+\texttt{linkTag} path may expose the same public tag prefix before admission.
+A rekey takes the input $H=\mathsf{ConsumeRekeyInput}(h)$ of its fresh
+Session. This abstracts the internal \texttt{linkConsumeRekeyInput}, which
+calls \texttt{exportInto} once under the Session lock and then closes the
+Session; \texttt{StageRekey} and \texttt{AddRekeyCandidate} reach it, and no
+public export returns that leaf. Generic export refuses all five labels,
+while the exclusive consuming paths for the record root and for the rekey
+input remain available. A successful Link consumption has no
+partial result.
+
+\begin{lemma}[Reserved-export bridge]\label{lem:record-export}
+Suppose a challenged reserved output is consumed at most once per endpoint
+handle and its aliases and is not revealed through another interface. Zero
+consumption is permitted for a prefix-only trace rejected before admission.
+Matching partner handles receive the same programmed output. For an admissible handle it can be replaced
+internally by an independent 32-byte value, with every observable descendant
+programmed consistently, with advantage
+\[
+ \varepsilon_{\mathrm{root}}
+ \leq \Adv_{\mathsf{RootRoute}}+\varepsilon_{\mathrm{expand}}+
+       \varepsilon_{\mathrm{hash}}.
+\]
+The lemma covers the record root, the rekey input and the Link exports
+alike: each is a distinct reserved leaf of the same EXPAND oracle.
+The Link operation is one joint PRF interface with no partial result. Its
+complete outputs are mutually domain-separated. From the earliest
+nonconsuming tag derivation, the random-world simulation exposes the same
+first eight bytes of the programmed channel-tag material on admitted and
+rejected handshakes; the remainder and sibling outputs retain the joint
+expansion bound.
+\end{lemma}
+
+\begin{proof}
+Condition on the consistently replaced hidden root of \cref{lem:key}. Program
+every reserved descendant through one EXPAND oracle. The complete tag
+material is never presented as an independently random candidate after its
+prefix is public. HASH covers a framing or transcript collision. Atomic
+consumption is an API-state premise. The RootRoute occurrence is instantiated
+with the complete wrapper continuation: an early tag observation and, on
+successful admission, atomic reserved consumption followed by later Channel,
+Driver or Link records and confirmations, and every permitted reveal.
+A rejected prefix-only continuation stops before consumption and uses only the
+programmed prefix. It therefore
+does not replace a leaf in isolation and hide its downstream use. A copied or
+rolled-back process
+may violate it; \cref{prop:record-rollback} treats that case.
+\end{proof}
+
+\subsection{Construction and assumptions}
+
+The two initial chains and carried rekey secret are distinct expansions under
+$R_0$, with direction or rekey label and epoch zero in the expansion input.
+For each 32-byte record root $R$, derive the 48-byte PRK by zero-salt Extract and apply one HKDF-Expand block to the label and context, taking 32 bytes as in $D$ of \cref{ass:symmetric}. Write $F_{32}$ for the leftmost 32 bytes of HMAC-SHA384. For direction $d$, epoch $e$ and sequence $i$, a chain step is
+\begin{align*}
+ M_{d,e,i}&=F_{32}
+   (K_{d,e,i},\mathtt{ake\mbox{-}record\mbox{-}message\mbox{-}key\mbox{-}v1}),\\
+ K_{d,e,i+1}&=F_{32}
+   (K_{d,e,i},\mathtt{ake\mbox{-}record\mbox{-}next\mbox{-}chain\mbox{-}v1}).
+\end{align*}
+HMAC is the RFC~2104 construction~\cite{rfc2104}. The record header contains
+the direction twice, the 31-bit epoch and 64-bit sequence; all are
+authenticated with caller AAD. AES-256-GCM uses a fresh random 96-bit IV for
+each seal.
+
+\begin{lemma}[CHAIN]\label{ass:chain}
+Let $G(K)$ be the pair of HMAC outputs at the two distinct fixed labels above.
+Two-query HMAC-PRF security makes $G(K)$ pseudorandom for uniform hidden $K$.
+After the root/EXPAND hop replaces the epoch's initial directional seed,
+for a challenged position $i$ replace each of the $n_s$ logical
+direction/epoch/sequence steps internally from the seed through the target
+step that produces $(M_{d,e,i},K_{d,e,i+1})$. Program the message key,
+successor, peer/candidate copies and all ciphertext descendants consistently
+at their first use. Every later step remains the real public HMAC evolution
+from the programmed $K_{d,e,i+1}$, so later reveals are consistent regardless
+of order. Exposure of a state at or before $i$ that determines the target
+makes it ineligible. Under the absolute-gap convention,
+\[
+ \varepsilon_{\mathrm{chain}}(n_s)
+ \le n_s\varepsilon_{\mathrm{HMAC\mbox{-}PRF}}(2).
+\]
+There is no generic reduction from this same-key two-query advantage to twice
+a one-query advantage. After a step is replaced, its message key and next key
+are independent. A used raw message key is never itself a real-or-random
+challenge: its public ciphertext is a recognizer. The external challenge is
+instead the protected record plaintext, or exact recovery of an erased
+earlier message key charged to the GCM key-recovery term below. The challenge
+is not an earlier chain key,
+whose successors are publicly computable. This is the Bellare--Yee
+key-evolving-generator hybrid~\cite{bellareyee2003}. It still requires
+$\mathsf{RSTATE}$ and actual erasure of the target prefix through the final
+guess, in the sense SPEC section 10 gives erasure: removal from the memory
+the implementation holds, with Go runtime, hash, HKDF and AES key-schedule
+copies outside the positive result (\cref{sec:composition}); retained
+skipped keys, peer copies, restored state or copied old keys are outside its
+premise.
+\end{lemma}
+
+\begin{definition}[Record-state invariant $\mathsf{RSTATE}$]
+For each direction and epoch, the abstract state contains the next chain key,
+next expected sequence, bounded replay history, bounded skipped-key cache, a
+separate bounded look-ahead cache of keys derived for records that have not
+authenticated, and at most the staged receive state permitted by rekey. Its
+transitions satisfy:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item Seal derives one message key, seals once, advances, and erases the old
+  chain and message key.
+\item Open rejects an invalid direction, unavailable epoch, exhausted
+  sequence, replay, old out-of-window position or a position more than
+  \texttt{MaxSkip} ahead before committing authenticated receive state.
+\item One submitted header causes at most the configured skip limit plus one
+  chain steps.
+  Derived-ahead keys, for positions from the next expected one to
+  \texttt{MaxSkip} past it, may remain in the look-ahead cache after
+  authentication failure, but the receive position, replay state and
+  skipped-key cache do not advance.
+\item A successful Open commits exactly one position, erases the used key and
+  can never successfully open that position again.
+\item A receive promotion installs the authenticated staged epoch and destroys
+  the detached old receive state according to the grace rules.
+\end{enumerate}
+\end{definition}
+
+$\mathsf{RSTATE}$ is an inductive statement about SPEC sections 10 and 11.
+The replay reference fuzzer and rekey state tests are implementation evidence
+for it; ProVerif's monotonic tables do not establish destructive state.
+
+The selective privacy game predeclares an honest sending layer (Channel,
+Driver or Link), its owning handle, direction, epoch $e$ and sequence
+position $t$ before any observable descendant of that chain prefix is
+produced. Every target also predeclares one route anchor from the finite set
+\[
+ \mathcal A(t)=\{(\bot,p_{init}):p_{init}\in\mathcal F_{init}(t)\}\cup
+ \{(k,s):0\leq k<e,\ s\in\mathcal F_k(t)\}.
+\]
+$\mathcal F_{init}(t)$ contains the core Session families and witnesses that
+the initial Channel or Link of the owning handle may consume; $p_{init}$ is
+selected before that family's earliest observable descendant.
+$\mathcal F_k(t)$ contains the fresh Session families and witnesses that may
+be consumed into a derivation class at transition $k$ of that Channel; $s$ is
+selected before that family's earliest observable descendant. No
+derivation-class slot is selected, and a source family is selected only at
+the anchor: each old-input transition after the anchor replaces every class
+that shares a hidden carried secret, and its rekey input is an ordinary query
+input. Let $c_k$ be a deterministic cap, fixed before execution, on the
+fresh Session handles consumed at transition $k$ of the target's Channel by
+either endpoint, counting initiator attempts and responder candidates over
+the whole epoch. It also caps the queries under one carried key at that
+transition. Then $|\mathcal F_k(t)|\leq c_k$ and
+\[
+ |\mathcal A(t)|\leq|\mathcal F_{init}(t)|+\sum_{0\leq k<e}c_k .
+\]
+Several source Sessions and aborted, superseded or successful classes
+proposing one epoch are distinguished only at the anchor, where the fresh
+Session bridge needs a predeclared family. Adaptive selection of the anchor
+is a sum of complete, separately scored anchor continuations; it does not
+share the terminal primitive game.
+For a Link target, $t$ additionally names the adopted Channel life, its
+LinkRoot family and a salt-class first-use slot $f$, selected before that slot
+obtains its salt. The target is live only if $f$ is the earliest use of the
+resulting $(LinkRoot,Salt)$ class and the named life descends from that class
+and, for an initial anchor, from $p_{init}$; this distinguishes coordinates reused after later Link adoptions. At challenge
+time the adversary supplies equal-length messages. For a plain
+Channel it also supplies caller AAD. A plain Driver instead uses the framed,
+constructor-fixed \texttt{DriverOptions.AAD}; its resend interval, rekey
+timeout and underlying Channel options are not authenticated by Driver. A
+Link uses the selected object's framed AAD and options digest. Those
+authenticated inputs and the real data framing are identical for both
+candidates. The challenger performs that layer's ordinary
+application Seal at $t$.
+If the honest state cannot reach $t$, the game aborts. Non-challenge
+deliveries return normal API results. An exact challenge application record
+delivered through the matching partner layer performs the real authenticated
+state transition and public follow-up work, but returns a distinguished
+redacted-challenge result in place of the application plaintext. Malformed,
+unavailable, replayed or dropped deliveries keep their real outcomes; a raw
+inner value is not equivalent unless the selected wrapper treats it as that
+same application record.
+
+The selective integrity game independently predeclares a logical traffic-key
+user $u_t$: the matched sending and receiving channel life/derivation class,
+sender role, direction, epoch and position, including the expected peer-send
+side for the selected receiver. It does so before the corresponding prefix has
+an observable descendant. For Link, the logical user carries the same named
+Channel life, LinkRoot family and first-use slot as $t$. The game wins when
+that receiver accepts a tuple absent
+from $u_t$'s expected peer-send seal log. It has no challenge-decryption exclusion. An adaptive target over a
+predeclared finite slot set partitions on the final $(t,a)$ and sums the
+complete per-anchor losses; the theorem below first states one selected anchor.
+
+The exact used-key-recovery game follows the same pre-prefix target and
+anchor rule. Its Link targets retain the same Channel-life and
+salt-first-use indices. Its
+target becomes live only after an honest seal used $M_t$ and the implementation
+erased it; the adversary wins by returning that exact key. Adaptive recovery
+targets use the same finite-slot conversion.
+
+\subsection{Channel theorem}
+
+For a plain Channel or Driver target with initial source family $p_{init}$, let
+\[
+ \varepsilon_{\mathrm{init,plain}}(t,p_{init})
+ \leq \varepsilon_{\mathrm{root}}(p_{init})+3\varepsilon_{\mathrm{expand}}+
+       \varepsilon_{\mathrm{hash}}
+\]
+cover the root and its three distinct initial expansions; its HASH term,
+outside the bridge, charges collisions of public binding and context hashes
+and is the continuation's collision charge of \cref{lem:rekey-coll}. For a
+Link target
+$t$, let $\varepsilon_{\mathrm{link\mbox{-}bridge}}(t)$ be the applicable
+core/MLINK joint reserved-export replacement for $LinkRoot$, including its
+EXPAND and HASH losses, and let
+$\varepsilon_{\mathrm{link\mbox{-}salt}}(t)$ be the EXPAND loss for the
+salt-derived root at the predeclared first use of that salt class. Then
+\[
+ \varepsilon_{\mathrm{init,link}}(t,p_{init})
+ \leq \varepsilon_{\mathrm{link\mbox{-}bridge}}(t,p_{init})+
+       \varepsilon_{\mathrm{link\mbox{-}salt}}(t)+
+       3\varepsilon_{\mathrm{expand}}+\varepsilon_{\mathrm{hash}}.
+\]
+For a target in epoch $e$, the spine of its owning life is the sequence
+$\kappa_0,\dots,\kappa_{e-1}$ of derivation classes that life activated,
+where $\kappa_j$ derives $(R_{j+1},Q_{j+1})$ at transition $j$. By
+$\mathsf{KSTATE}$ (iii) and (vii), only $Q_{j+1}$ of $\kappa_j$ becomes an
+input at transition $j+1$; the outputs of every other class at transition
+$j$ are destroyed without becoming inputs. Anchor $(\bot,p_{init})$ is
+eligible only while the initial Channel or Link consumed $p_{init}$, a
+certified core/bridge route hides the initial root and, when $e>0$, every
+carried half $Q_j$ with $0\leq j<e$ remains hidden through the final guess.
+Anchor $(k,s)$ is eligible only while $\kappa_k$ consumed the rekey input
+$H_k$ of $s$, a certified fresh Session bridge hides $H_k$ and every carried half
+$Q_j$ with $k<j<e$ remains hidden through the final guess. In both cases
+every staged, candidate, peer or other direct copy of those carried halves
+must also remain hidden. A carried half that descends from the anchor and
+that either endpoint has used as an input at a transition below $e$ must
+also remain hidden through the final guess. The intermediate roots $R_j$
+with $0<j<e$, the retained carried secret $Q_e$ of the target epoch and
+every output of a class off the spine are not part of the condition:
+revealing them leaves the anchor eligible. For the initial anchor $R_0$ is
+not among them, since it determines $Q_0$ and the epoch-zero seeds. The
+record-level freshness of the selected game, which keeps $R_e$, the
+challenged directional seed and target chain prefix and their direct copies
+hidden, applies in addition. Mere unavailability of a secret is not a
+freshness certificate.
+
+In the partition of anchor $a$, every value that does not descend from the
+anchor's hidden value is simulated concretely. The bridge hop replaces that
+hidden value, and each later transition $j<e$ is one old-input hop of
+\cref{lem:rekey-combiner} that replaces together the outputs of every class
+whose carried input descends from the anchor. Let
+$\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(j)=
+ \varepsilon_{\mathrm{rext}}^{\mathrm{old}}(2,c_j)$: at most two carried keys
+receive queries at transition $j$, one per endpoint, each at most $c_j$.
+Let $\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(k)=
+ \varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(1,2)$: one rekey input, combined
+with the carried secret of each endpoint. By \cref{lem:rekey-combiner}, both
+measured outside the continuation's collision event,
+\[
+ \varepsilon_{\mathrm{rext}}^{\mathrm{old}}(j)\leq
+  \varepsilon_{\mathrm{prf}}(2,c_j+1)+\varepsilon_{\mathrm{prf}}(2c_j,2),
+ \qquad
+ \varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(k)\leq
+  \varepsilon_{\mathrm{prf}}(1,4)+\varepsilon_{\mathrm{prf}}(2,2).
+\]
+For one anchor define
+\begin{align*}
+B_{\mathrm{epoch}}(e,t,(\bot,p_{init}))
+  &=\varepsilon_{\mathrm{init}}(t,p_{init})+
+    \sum_{0\leq j<e}\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(j),\\
+B_{\mathrm{epoch}}(e,t,(k,s))
+  &=\varepsilon_{\mathrm{root}}(s)
+    +\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(k)
+    +\varepsilon_{\mathrm{hash}}
+    +\sum_{k<j<e}\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(j).
+\end{align*}
+Here $\varepsilon_{\mathrm{init}}(t,p_{init})$ is the applicable plain or Link
+expression above, which already contains the epoch-zero directional
+expansions and $Q_0$, and $\varepsilon_{\mathrm{root}}(s)$ is the
+reserved-export bridge of \cref{lem:record-export} for family $s$. The HASH
+term of a transition anchor, and for the initial anchor the HASH term inside
+$\varepsilon_{\mathrm{init}}$, is the continuation's single charge for its
+collision event $\mathsf{Coll}$ of \cref{lem:rekey-coll}: a collision in the
+public binding or rekey context, including the per-query binding and epoch of
+the fresh-input game, or a commitment collision of one of its REKEY hops.
+An old-input hop pays no separate HASH term: its commitment collisions lie in
+the continuation's single collision event $\mathsf{Coll}$, charged once in
+$\varepsilon_{\mathrm{init}}$ or in the transition anchor's
+$\varepsilon_{\mathrm{hash}}$. Each
+$\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(j)$
+is paid once per anchor, not once per class or per path.
+
+Let $\varepsilon_{\mathrm{expand,dir}}$ be the EXPAND advantage for one
+hidden root $R_e$, replacing its directional seeds with its confirmation
+tags answered as sibling queries. Let $w_e(a)$ be the number of classes at
+transition $e-1$ whose carried or fresh input descends from the anchor:
+$w_e(a)=1$ when $e=0$, $w_e(a)\leq2$ when $a=(e-1,s)$, and otherwise
+$w_e(a)\leq2c_{e-1}$. The terminal level is partitioned by the class
+$\lambda$ that the owning life activates at transition $e-1$; EXPAND
+replaces the seeds of $\lambda$ alone, every other root stays concrete, and
+a reveal of the root of $\lambda$, or of a value of $\lambda$ that determines
+the target chain prefix, ends that partition with payoff zero; every other
+chain value of $\lambda$ is answered from the replaced seeds and the
+programmed successor. Within that partition the CHAIN lemma for the
+target-direction chain of $\lambda$ costs
+\[
+ \varepsilon_{\mathrm{chain}}(n_s)\leq n_s\,
+ \varepsilon_{\mathrm{HMAC\mbox{-}PRF}}(2).
+\]
+For $e=0$ the single class is the initial root, whose seeds are already
+replaced inside $\varepsilon_{\mathrm{init}}$.
+
+For adaptive final disclosures, partition traces by certified eligible
+anchors: use $(\bot,p_{init})$ when eligible; otherwise use $(k,s_k)$ for the
+greatest $k$ at which it is eligible, where $s_k$ is the fresh family
+consumed by $\kappa_k$; if none is eligible, the target is stale. These are
+disjoint finite partitions and cover every claimed route. In each, values
+that do not descend from the anchor's hidden value are concrete and every
+class descending from it is replaced at the old-input levels. A reduction
+predeclaring $a$ uses only $B_{\mathrm{epoch}}(e,t,a)$. Within an anchor the
+terminal level is further partitioned by the activated class $\lambda$ at
+transition $e-1$, as above. The theorem below sums the complete terminal
+continuation for each predeclared $(a,\lambda)$; it does not share CHAIN,
+AEAD or key-recovery endpoints between different anchors or terminal
+classes. No post-exposure minimum is taken.
+Driver adds no key derivation. Let $\varepsilon_{\mathrm{record}}(t,a)$ be the
+AES-256-GCM IND-CPA and INT-CTXT advantage of one designated user, the target
+message key $M_t$, with every other honest key simulated by the reduction.
+At the final target-prefix CHAIN hop, $M_t$ is sampled uniformly and
+independently of the protocol state existing before that hop, while its
+successor is independently programmed and later steps remain honest. By
+$\mathsf{RSTATE}$ (i) the designated user seals at most one record, so it has
+no pair of IVs to collide. Let $N_{\mathrm{seal}}$ be a deterministic cap,
+fixed before execution, on every honest seal in the experiment, and define
+\[
+ \varepsilon_{\mathrm{iv,tgt}}(t)=N_{\mathrm{seal}}2^{-256}.
+\]
+It bounds the event that another honest seal uses a raw key equal to $M_t$;
+outside that event no IV repeats under $M_t$. A reduction that does not
+condition on this event may fold it into $\varepsilon_{\mathrm{record}}(t,a)$,
+since a locally simulated key equal to the designated key is a primitive
+attack. Later auxiliary observations are answered through the same
+programmed game. The proof does not require raw keys at distinct logical
+positions to be unequal or mutually independent. A reveal invalidating the
+target-prefix hop makes the challenge stale, and cloned RNG state is
+excluded.
+Define $\varepsilon_{\mathrm{gcm\mbox{-}kr}}(q_{kr})$ directly for the real
+independent-random-IV transcript as exact recovery of a uniformly replaced
+AES-GCM message key given the complete public record transcript and every
+allowed auxiliary value, with $q_{kr}$ accounting for the adversary's total
+computation. A correct candidate key gives one fresh primitive-level
+verification attempt; that attempt need not be a Channel-valid transition.
+If this game is instantiated by nonce-respecting INT-CTXT, first condition on
+the complement of the target-key equality event and charge
+$\varepsilon_{\mathrm{iv,tgt}}(t)$ once. The public offline recognizer is
+therefore included in this primitive key-recovery/forgery bound, not treated
+as one $2^{-256}$ guess.
+The integrity reduction designates one primitive AEAD user for $u_t$. Its
+encryption oracle answers only the expected peer-send seals, and its
+verification oracle answers matched receiver opens. Other logical owners are
+simulated locally and their outputs may be submitted to the designated
+verifier. Acceptance absent from $u_t$'s seal log is therefore an INT-CTXT
+success, including accidental equality between a locally simulated auxiliary
+key and the designated key. States deterministically sharing the target chain
+prefix belong to the same logical user/clone family and are programmed
+consistently; copied rollback lives are outside this no-rollback theorem.
+
+\begin{theorem}[Channel security]\label{thm:channel}
+In the model of \cref{def:rom} for the core key derivation, and
+under \cref{lem:record-export}, EXPAND, HMAC-PRF, the CHAIN lemma, the REKEY
+lemma, AES-GCM security, HASH, $\mathsf{RSTATE}$, $\mathsf{KSTATE}$ and the
+named erasures:
+The confidentiality and peer-origin claims below apply only to a challenged
+direction and position whose message key, chain keys at or before its
+position in its epoch, epoch root and directional seed remain unrevealed,
+and whose anchor is eligible. A $\mathsf{RevealChain}$ or
+$\mathsf{RevealRecordState}$ call makes future
+positions in that direction ineligible until a secure rekey installs a root
+with a surviving route. For $e>0$, a reveal of the target epoch's carried
+secret $Q_e$, of an intermediate root $R_j$ with $0<j<e$ or of any output of
+a class off the spine leaves the target eligible; a reveal of a carried half
+between the anchor and the target epoch does not.
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item for one eligible anchor $a$, the challenged direction, epoch and
+  sequence position uses a hidden uniformly replaced target message key
+  outside $B_{\mathrm{epoch}}(e,t,a)+w_e(a)\bigl([e>0]
+  \varepsilon_{\mathrm{expand,dir}}+n_s\varepsilon_{\mathrm{HMAC\mbox{-}PRF}}(2)\bigr)$;
+  the authenticated header and AAD bind the logical position, and the
+  logical-user integrity log is kept per target; used raw keys are not
+  exposed as real-or-random challenges;
+\item for one anchor, challenged records have confidentiality and integrity
+  advantage at most
+  \[
+  \begin{aligned}
+   B_{\mathrm{record}}(t,a)\leq{}&B_{\mathrm{epoch}}(e,t,a)
+       +w_e(a)\bigl([e>0]\varepsilon_{\mathrm{expand,dir}}\\
+      &+n_s\varepsilon_{\mathrm{HMAC\mbox{-}PRF}}(2)
+       +\varepsilon_{\mathrm{record}}(t,a)
+       +\varepsilon_{\mathrm{iv,tgt}}(t)\bigr).
+  \end{aligned}
+  \]
+  For the finite predeclared anchor population $\mathcal A(t)$,
+  \[
+    B_{\mathrm{record}}(t)=\sum_{a\in\mathcal A(t)}B_{\mathrm{record}}(t,a).
+  \]
+  Each summand carries its own programmed history through CHAIN and the
+  primitive AEAD endpoint, once per terminal class. With $\bar\varepsilon$
+  the maximum of each named term over $\mathcal A(t)$ and the transitions,
+  \[
+  \begin{aligned}
+   B_{\mathrm{record}}(t)\leq{}&
+     \sum_{p\in\mathcal F_{init}(t)}\varepsilon_{\mathrm{init}}(t,p)\\
+    &+\sum_{0\leq k<e}\sum_{s\in\mathcal F_k(t)}
+       \bigl(\varepsilon_{\mathrm{root}}(s)
+       +\bar\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}
+       +\varepsilon_{\mathrm{hash}}\bigr)\\
+    &+|\mathcal A(t)|\,e\,\bar\varepsilon_{\mathrm{rext}}^{\mathrm{old}}\\
+    &+\sum_{a\in\mathcal A(t)}w_e(a)\bigl(\bar\varepsilon_{\mathrm{expand,dir}}
+       +n_s\varepsilon_{\mathrm{HMAC\mbox{-}PRF}}(2)\\
+    &\qquad+\bar\varepsilon_{\mathrm{record}}
+       +N_{\mathrm{seal}}2^{-256}\bigr),
+  \end{aligned}
+  \]
+  with $|\mathcal A(t)|\leq|\mathcal F_{init}(t)|+\sum_{k<e}c_k$ and
+  $\sum_aw_e(a)\leq|\mathcal A(t)|\max(1,2c_{e-1})$, reading $c_{-1}=0$. The bound is
+  polynomial: each of the $|\mathcal A(t)|$ continuations has at most $e$
+  old-input hops and at most $\max(1,2c_{e-1})$ terminal classes; there is
+  no product over transitions. Adaptive selection from a finite predeclared target set
+  $\mathcal T$ costs $\sum_{t\in\mathcal T}B_{\mathrm{record}}(t)$. A common
+  term may be factored only under a joint multi-anchor or multi-target
+  reduction.
+\item define
+  \[
+  \begin{aligned}
+  B_{KR}(t,a)={}&B_{\mathrm{epoch}}(e,t,a)
+    +w_e(a)\bigl([e>0]\varepsilon_{\mathrm{expand,dir}}\\
+   &+n_s\varepsilon_{\mathrm{HMAC\mbox{-}PRF}}(2)
+    +\varepsilon_{\mathrm{gcm\mbox{-}kr}}(q_{kr},t,a)\bigr),\\
+  B_{KR}(t)={}&\sum_{a\in\mathcal A(t)}B_{KR}(t,a).
+  \end{aligned}
+  \]
+  A $\mathsf{RevealChain}$ call does not recover the exact erased earlier
+  message key beyond $B_{KR}(t)$, and the corresponding
+  record plaintext retains item (ii)'s epoch, CHAIN and AEAD bound; and
+\item outside an AEAD forgery, one position opens at most once and one hostile
+  header causes at most \texttt{MaxSkip}$+1$ derivations.
+\end{enumerate}
+The third item excludes keys returned by $\mathsf{RevealSkipped}$, which are
+retained for out-of-order delivery, and
+uses the same complete per-anchor scoring rule as privacy. A
+$\mathsf{RevealChain}$ call reveals future keys in that direction until rekey;
+the construction is not a self-healing DH ratchet. Adaptive exact-recovery
+selection from a finite predeclared set $\mathcal T_{KR}$ costs
+$\sum_{t\in\mathcal T_{KR}}B_{KR}(t)$.
+\end{theorem}
+
+\begin{proof}
+Fix the target's anchor partition $a$; the admissibility mask, which is zero
+outside the partition and on every stale trace, is common to every hybrid.
+For $(\bot,p_{init})$ replace $R_0$ and its three labeled expansions. For
+$(k,s)$ keep every value that does not descend from $s$ concrete, replace the
+reserved rekey input $H_k$ of $s$ by \cref{lem:record-export}, and apply the
+fresh-input game of \cref{lem:rekey-combiner} with the single key $H_k$,
+whose at most two
+queries are the carried secrets of the two endpoints, each with the binding
+and epoch at which that endpoint consumes the handle. Then, for each later
+transition $j<e$ in increasing order, every output at an earlier transition
+that descends from the anchor is uniform, except outputs under a carried
+half revealed before its first use. A carried half is internal until its
+first use as an input or its first reveal; the reduction embeds an
+old-input challenge key at the first use of an unrevealed carried half, at
+most one per endpoint, and samples a carried half itself at its first reveal.
+Each derivation at transition $j$ is a query under its endpoint's key; its
+rekey input is computed concretely, so no source family or class is guessed.
+Every game of the partition is measured outside the continuation's collision
+event, which each reduction computes, and the HASH term of the anchor pays
+for it once (\cref{lem:rekey-coll}).
+The reduction holds every returned output in full, computes every chain,
+confirmation, staged or candidate copy and next carried half from it, and
+answers reveals of roots, of outputs off the spine and of the next carried
+half. A reveal of a carried half descending from the anchor after its first
+use as an input at a transition below $e$ makes the partition stale. The
+terminal level is partitioned by the class $\lambda$ that the owning life
+activates at transition $e-1$. Within a partition, EXPAND replaces the
+directional seeds of $\lambda$ alone, answering its confirmation tags as
+sibling queries, while every other root at transition $e-1$ stays a concrete
+value held by the reduction, and a reveal of the root of $\lambda$, or of a
+value of $\lambda$ that determines the target chain prefix, ends that
+partition with payoff zero; every other chain value of $\lambda$ is answered
+from the replaced seeds and the programmed successor. The CHAIN hybrid then
+replaces the
+target-direction chain of $\lambda$ through position $i$, deriving every
+later state honestly from the programmed successor. It internally makes the
+target prefix's message keys and successors independent while preserving
+every ciphertext and next state consistently.
+It never hands the adversary a raw used-key candidate. Multi-user GCM gives
+payload privacy. The designated logical user rejects records absent from its
+expected peer-send seal log, while auxiliary owners are simulated locally;
+acceptance, including through accidental equality with an auxiliary key, is
+the primitive forgery event. Outside the target-key equality event the
+designated key seals one record, so no IV repeats under it. The authenticated header and effective AAD bind direction,
+epoch, sequence and caller data, so reflection uses the wrong authenticated
+input. A plain Driver's effective AAD frames only its constructor-fixed
+\texttt{DriverOptions.AAD}; its timing and underlying Channel options are not
+authenticated by Driver. A Link additionally authenticates its options digest.
+Only a plain Channel accepts per-record caller AAD. $\mathsf{RSTATE}$ supplies
+successful-position uniqueness and the work
+and storage bounds.
+Exact recovery of the erased earlier message key then needs an epoch/CHAIN
+failure or wins the GCM key-recovery game; record privacy continues through
+the GCM challenge. Keys retained in the
+skipped cache are deliberately live and do not satisfy the erasure premise.
+A different anchor or terminal class repeats this
+complete continuation instead of sharing the terminal primitive hop.
+Old-input hops are paid once per anchor and not once per class, because no
+class is selected before transition $e-1$: by $\mathsf{KSTATE}$ (iii) and
+(vii) only the spine's carried half becomes the next input, and the other
+halves are never queried.
+\end{proof}
+
+\begin{proposition}[Plain-Channel rollback boundary]
+\label{prop:record-rollback}
+Reconstructing a plain Channel from the same consumed root repeats its message
+keys and positions. Earlier ciphertexts can be replayed into the second life.
+Two fresh seals under a repeated key retain the stated GCM guarantee only when
+their random IVs differ, contributing $2^{-96}$ for that pair. A Link instead
+adds an independently drawn salt. Under the separate MLINK-ROOT premise, salt
+and output-collision terms, and the selected-position freshness conditions of
+\cref{thm:link-safety}, that supports rejection of one selected post-salt
+epoch-zero Channel record presented to a receiving life already bound to its
+target salt. It excludes the replayed Session purpose record and the answer
+frame carrying that salt, and does not deterministically prevent root or
+raw-key repetition.
+SPEC section 10 states that each record's IV is drawn at random inside the
+cryptographic module and that two such IVs are equal with probability
+$2^{-96}$. Its section 17 bound on two lives repeating a key and IV pair
+under a message key both use is charged to the aggregate per-raw-key
+IV-collision term.
+In this rollback setting the raw-key equivalence classes are the unit of GCM
+invocation and IV accounting. Every honest seal using the same actual
+256-bit value is one GCM user, whether equality came from another position,
+rollback or another life. Its finite invocation count $u_k$ is the aggregate
+across positions, epochs, Channels and restored processes; no aggregate
+$2^{32}$ cap is assumed across lives. The finite experiment fixes the
+deterministic cap $N_{\mathrm{seal}}$ before execution, with
+$\sum_k u_k\leq N_{\mathrm{seal}}$. Padding unused seal opportunities by
+independent IV draws gives the global cap under adaptive scheduling. The
+total-seal bound needs no classification of the origin of equality. Over
+those classes
+\[
+ \mathsf{PathIV}=\sum_k\binom{u_k}{2}2^{-96}\leq
+ \varepsilon_{\mathrm{iv}}=\binom{N_{\mathrm{seal}}}{2}2^{-96},
+\]
+and the global form also covers a byte-identical record across lives
+under different raw keys, as the proof of \cref{thm:link-safety} uses.
+Cloned RNG state is excluded.
+\end{proposition}
+
+\paragraph{Availability boundary.}
+Headers are unauthenticated until GCM opens. A forged far-ahead header can
+consume the bounded speculative work and cache but cannot authenticate a
+peer. More than \texttt{MaxSkip} consecutive missing positions stops that
+direction until missing records arrive unchanged, the pair rekeys with
+confirmations carried outside the record sequence, or it is rebuilt.
+This is an availability property, not a failure of \cref{thm:channel}.

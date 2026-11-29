@@ -1,0 +1,62 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/link-fork-schedule.ocvl')
+(* This secrecy query is reveal-free. The disclosure booleans below populate
+   schedule tables but return no selected-family root or base. FINAL_MASK
+   exposes its bookkeeping decision as another adversary-visible output; it
+   does not gate or zero the bit-secrecy advantage. Companion equivalences
+   check that bookkeeping; they do not turn this game into a masked-reveal
+   reduction. *)
+query secret challenge_bit [cv_bit].
+proof {
+  crypto ind_cca2(Encap) [variables: key_seed -> seed, kseed -> kseed_1];
+  crypto chaining_kdf **;
+  crypto prf(SessionExpand) **;
+  simplify;
+  merge_branches;
+  success
+}
+process
+  Enroll(c2:chaining_t, selected_fields:transcript_fields_t) :=
+    challenge_bit <-R bool;
+    ENROLL
+    return(KEMPublic(key_seed));
+  SnapshotBefore(pre_disclose:bool) :=
+    SAVE_BEFORE
+    return(before_image);
+  Initiate(claim_wins:bool) :=
+    BIRTH(`
+      return(Published(ciphertext));
+      RevealOther(presented_other:kem_ciphertext_t, other_fields:transcript_fields_t) :=
+        OFF_FAMILY
+        return(other_root);
+      StartLink() :=
+        INIT_LINK
+        return(TAG(init_root));
+      TakeFirst(first_image:image_t, presented_first:kem_ciphertext_t,
+                open1:bool, opts1:bool, admit1:bool, tag1:bool) :=
+        FIRST_ROOT
+        FIRST_LINK(open1,opts1,admit1,tag1)
+        return((salt1, TAG(first_root), REFUSAL(first_root)));
+      SnapshotAfter(reveal_first:bool) :=
+        LOG_FIRST
+        SAVE_AFTER
+        return(after_image);
+      RestoreSecond(next_image:image_t) :=
+        ON_RESTORE(`
+          return(true);
+          TakeSecond(presented_second:kem_ciphertext_t,
+                     open2:bool, opts2:bool, admit2:bool, tag2:bool) :=
+            SECOND_ROOT
+            SECOND_LINK(open2,opts2,admit2,tag2)
+            return((salt2, TAG(second_root), REFUSAL(second_root)));
+          Probe1(trial1:salt_t, reveal_second:bool) :=
+            LOG_SECOND
+            return(ROUND1(trial1));
+          Probe2(trial2:salt_t, reveal_init:bool) :=
+            LOG_INIT
+            return(ROUND2(trial2));
+          Score(target_fields:transcript_fields_t, test_bit:bool, final_disclose:bool) :=
+            LOG_FINAL_ROUTE
+            FINAL_MASK(`return(test_bit)',`return(false)')
+        ',`return(false)')
+    ',`return(NoMessage)').

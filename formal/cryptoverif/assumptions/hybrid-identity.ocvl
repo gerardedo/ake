@@ -1,0 +1,53 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* Independent seeds, public identity (ML-DSA, Ed25519, X25519).
+   Both components verify the same RFC 10073 representative. The fixed
+   ake framing remains an injective constructor, while the public SHA-512
+   digest is represented by CryptoVerif's fixed collision-resistant-hash
+   interface rather than by a perfectly injective constructor. *)
+type ml_seed_t [fixed,large].
+type ed_seed_t [fixed,large].
+type x_seed_t [fixed,large].
+type ml_sk_t [bounded,large].
+type ed_sk_t [bounded,large].
+type ml_pk_t [bounded,large].
+type ed_pk_t [bounded,large].
+type x_pk_t [bounded,large].
+type ml_sig_t [bounded].
+type ed_sig_t [bounded].
+type signature_t [bounded].
+type identity_public_t [bounded].
+type signed_input_t [bounded].
+type sha512_digest_t [bounded].
+type representative_t [bounded].
+proba AdvSHA512Collision.
+expand FixedCollisionResistant_hash(
+  signed_input_t,
+  sha512_digest_t,
+  SHA512Digest,
+  AdvSHA512Collision
+).
+(* Used only by check.sh's negative control, which removes the collision
+   premise from the representative without making the edited game invalid. *)
+fun UncheckedSHA512Digest(signed_input_t): sha512_digest_t.
+fun RepresentativeFrame(sha512_digest_t): representative_t [data].
+letfun Representative(m: signed_input_t) =
+  RepresentativeFrame(SHA512Digest(m)).
+proba AdvMLDSA.
+proba AdvEd25519.
+proba PMLKeyCollision.
+proba PEdKeyCollision.
+expand UF_CMA_proba_signature(ml_seed_t, ml_pk_t, ml_sk_t, representative_t,
+  ml_sig_t, MLPrivate, MLPublic, MLSign, MLCheck, AdvMLDSA, PMLKeyCollision).
+expand UF_CMA_det_signature(ed_seed_t, ed_pk_t, ed_sk_t, representative_t,
+  ed_sig_t, EdPrivate, EdPublic, EdSign, EdCheck, AdvEd25519, PEdKeyCollision).
+fun XPublic(x_seed_t): x_pk_t.
+fun Identity(ml_pk_t, ed_pk_t, x_pk_t): identity_public_t [data].
+fun Signature(ml_sig_t, ed_sig_t): signature_t [data].
+letfun CompositeSign(m: signed_input_t, ml: ml_sk_t, ed: ed_sk_t) =
+  let rep = Representative(m) in Signature(MLSign(rep, ml), EdSign(rep, ed)).
+letfun CompositeCheck(m: signed_input_t, identity: identity_public_t,
+  sig: signature_t) =
+  let Identity(mp, ep, xp) = identity in
+  let Signature(ms, es) = sig in
+  (let rep = Representative(m) in MLCheck(rep,mp,ms) && EdCheck(rep,ep,es))
+  else false else false.

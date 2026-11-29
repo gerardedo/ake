@@ -1,0 +1,320 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Narrow computational model of ake's post-quantum hidden-input route.
+
+   The model begins after authentication of an honest one-time ML-KEM key.
+   All four X25519 contributions are adversary-known.  It proves
+   left-or-right confidentiality of the first record under the KEM, KDF,
+   directional-expansion and AEAD assumptions named below.
+*)
+
+proof {
+  remove_assign binder the_sk;
+  remove_assign binder the_pk;
+  crypto ind_cca2(Encap) [variables: keypairseed->seed, kseed->kseed_1];
+  crypto prf(CoreKDF) **;
+  crypto prf(ExpandI2R) **;
+  crypto int_ctxt(SealFirstRecord) **;
+  simplify;
+  crypto ind_cpa(SealFirstRecord) **;
+  success
+}
+
+(* One-time ML-KEM key and ciphertext. *)
+type keypairseed_t [bounded,large].
+type kem_skey_t [bounded,large].
+type kem_pkey_t [bounded,large].
+type kem_secret_t [fixed,large].
+type kem_ciphertext_t [fixed,large].
+type encapsulation_t [fixed,large].
+
+proba AdvKEMCCA.
+proba PKEMKeyCollision.
+proba PKEMCiphertextCollision.
+expand IND_CCA2_KEM(
+  keypairseed_t,
+  kem_pkey_t,
+  kem_skey_t,
+  kem_secret_t,
+  kem_ciphertext_t,
+  encapsulation_t,
+  KEMPublic,
+  KEMPrivate,
+  Encap,
+  EncapPair,
+  Decap,
+  DecapSome,
+  AdvKEMCCA,
+  PKEMKeyCollision,
+  PKEMCiphertextCollision
+).
+
+(*
+   SharedFields is exactly (Suite, Context, AppInfo), reused by HC and Info.
+   HandshakeOnlyFields groups the following public HC fields:
+
+     ID_A, ID_B, IK_A, IK_B, SPKID, SPK_B, OTKID, OTK_B.
+
+   The commitment appends the full ML-KEM public key of the selected user and EK_A.
+
+   KEM_CT is supplied separately because it is produced by encapsulation.
+   Framed byte encodings remain the responsibility of SPEC.md and the KATs.
+*)
+type suite_t [bounded].
+type context_t [bounded].
+type app_info_t [bounded].
+type shared_fields_t [bounded].
+fun SharedFields(suite_t, context_t, app_info_t): shared_fields_t [data].
+
+type party_id_t [bounded].
+type identity_public_t [bounded].
+type spk_id_t [fixed].
+type x25519_public_t [bounded].
+type otk_id_t [fixed].
+type handshake_only_fields_t [bounded].
+fun HandshakeOnlyFields(
+  party_id_t,
+  party_id_t,
+  identity_public_t,
+  identity_public_t,
+  spk_id_t,
+  x25519_public_t,
+  otk_id_t,
+  x25519_public_t
+): handshake_only_fields_t [data].
+
+type public_inputs_t [bounded].
+fun PublicInputs(
+  shared_fields_t,
+  handshake_only_fields_t,
+  x25519_public_t
+): public_inputs_t [data].
+
+type dh_tuple_t [bounded].
+type handshake_commitment_t [bounded].
+type transcript_hash_t [bounded].
+type kdf_info_t [bounded].
+type core_input_t [bounded].
+
+fun HandshakeCommitment(
+  shared_fields_t,
+  handshake_only_fields_t,
+  kem_pkey_t,
+  x25519_public_t,
+  kem_ciphertext_t
+): handshake_commitment_t [data].
+fun TranscriptHash(handshake_commitment_t): transcript_hash_t [data].
+fun KDFInfo(shared_fields_t, transcript_hash_t): kdf_info_t [data].
+fun CoreInput(dh_tuple_t, kdf_info_t): core_input_t [data].
+
+(*
+   CoreKDF is an aggregate summary assumption: a PRF keyed by KEM_SS over
+   the four public DH blocks and Info.  core-pq-kdf-interface derives this
+   repeated-query, multi-user real/ideal boundary from the concrete DPRF-1,
+   DPRF-2 and ordinary-Expand sequence.  CryptoVerif does not import one
+   source game as a lemma into another; the exact input/output mapping is the
+   cross-game connection.  Keeping the boundary here avoids an intractable
+   cross-product with the chosen-ciphertext and opening oracles.
+*)
+type session_root_t [fixed,large].
+proba AdvCoreKDF.
+include(`assumptions/dprf-sha384.ocvl')
+expand DPRF_SHA384_ROUTE(
+  kem_secret_t,
+  core_input_t,
+  session_root_t,
+  CoreKDF,
+  AdvCoreKDF
+).
+
+type direction_label_t [fixed].
+const I2RLabel: direction_label_t.
+type record_key_t [fixed,large].
+proba AdvExpandI2R.
+expand PRF(
+  session_root_t,
+  direction_label_t,
+  record_key_t,
+  ExpandI2R,
+  AdvExpandI2R
+).
+
+(* First-record AES-GCM abstraction with a fresh 96-bit nonce. *)
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type caller_aad_t [bounded].
+type effective_aad_t [bounded].
+fun EffectiveAAD(transcript_hash_t, caller_aad_t): effective_aad_t [data].
+
+proba AdvAEADCPA.
+proba AdvAEADIntegrity.
+expand AEAD_nonce(
+  record_key_t,
+  plaintext_t,
+  ciphertext_t,
+  effective_aad_t,
+  nonce_t,
+  SealFirstRecord,
+  OpenFirstRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvAEADCPA,
+  AdvAEADIntegrity
+).
+
+type challenge_t [bounded].
+fun Challenge(kem_ciphertext_t, nonce_t, ciphertext_t): challenge_t [data].
+const ChallengeFailure: challenge_t.
+equation forall kem_ciphertext: kem_ciphertext_t, nonce: nonce_t,
+  ciphertext: ciphertext_t;
+  Challenge(kem_ciphertext, nonce, ciphertext) <> ChallengeFailure.
+
+type open_result_t [bounded].
+fun OpenSome(plaintext_t): open_result_t [data].
+const OpenNone: open_result_t.
+equation forall plaintext: plaintext_t; OpenSome(plaintext) <> OpenNone.
+
+letfun DeriveI2R(
+  shared_secret: kem_secret_t,
+  dh: dh_tuple_t,
+  shared_fields: shared_fields_t,
+  hc: handshake_commitment_t
+) =
+  let th = TranscriptHash(hc) in
+  let info = KDFInfo(shared_fields, th) in
+  let root = CoreKDF(shared_secret, CoreInput(dh, info)) in
+  (ExpandI2R(root, I2RLabel), th).
+
+type challenge_context_t [bounded].
+fun ChallengeContext(
+  public_inputs_t,
+  dh_tuple_t,
+  caller_aad_t
+): challenge_context_t [data].
+
+table Challenges(
+  kem_pkey_t,
+  kem_ciphertext_t,
+  nonce_t,
+  ciphertext_t,
+  challenge_context_t
+).
+
+param NUsers.
+param NChallengesPerUser.
+param NDecryptionsPerUser.
+
+query secret challenge_bit [cv_bit].
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  (foreach user <= NUsers do
+   SetupOTK() :=
+     keypairseed <-R keypairseed_t;
+     the_sk <- KEMPrivate(keypairseed);
+     the_pk <- KEMPublic(keypairseed);
+     return(the_pk);
+
+     (
+       (foreach challenge <= NChallengesPerUser do
+        SealFirst(
+          m0: plaintext_t,
+          m1: plaintext_t,
+          caller_aad: caller_aad_t,
+          dh: dh_tuple_t,
+          inputs: public_inputs_t
+        ) :=
+          if PlaintextLength(m0) = PlaintextLength(m1) then (
+            let PublicInputs(shared_fields, handshake_only_fields, ephemeral) = inputs in (
+              let EncapPair(shared_secret, kem_ciphertext) = Encap(the_pk) in
+              let hc = HandshakeCommitment(
+                shared_fields,
+                handshake_only_fields,
+                the_pk,
+                ephemeral,
+                kem_ciphertext
+              ) in
+              let (i2r_key: record_key_t, th: transcript_hash_t) = DeriveI2R(
+                shared_secret,
+                dh,
+                shared_fields,
+                hc
+              ) in
+              nonce <-R nonce_t;
+              let ciphertext = SealFirstRecord(
+                if_fun(challenge_bit, m0, m1),
+                EffectiveAAD(th, caller_aad),
+                i2r_key,
+                nonce
+              ) in
+              let challenge_context = ChallengeContext(
+                inputs,
+                dh,
+                caller_aad
+              ) in
+              insert Challenges(
+                the_pk,
+                kem_ciphertext,
+                nonce,
+                ciphertext,
+                challenge_context
+              );
+              return(Challenge(kem_ciphertext, nonce, ciphertext))
+            ) else return(ChallengeFailure)
+          ) else return(ChallengeFailure)
+       ) |
+
+       (foreach decryption <= NDecryptionsPerUser do
+        OpenFirst(
+          kem_ciphertext: kem_ciphertext_t,
+          nonce: nonce_t,
+          ciphertext: ciphertext_t,
+          caller_aad: caller_aad_t,
+          dh: dh_tuple_t,
+          inputs: public_inputs_t
+        ) :=
+          let PublicInputs(shared_fields, handshake_only_fields, ephemeral) = inputs in (
+            let challenge_context = ChallengeContext(
+              inputs,
+              dh,
+              caller_aad
+            ) in
+            get Challenges(
+              =the_pk,
+              =kem_ciphertext,
+              =nonce,
+              =ciphertext,
+              =challenge_context
+            ) in (
+              return(OpenNone)
+            ) else (
+              let DecapSome(shared_secret: kem_secret_t) =
+                Decap(kem_ciphertext, the_sk) in (
+                let hc = HandshakeCommitment(
+                  shared_fields,
+                  handshake_only_fields,
+                  the_pk,
+                  ephemeral,
+                  kem_ciphertext
+                ) in
+                let (i2r_key: record_key_t, th: transcript_hash_t) = DeriveI2R(
+                  shared_secret,
+                  dh,
+                  shared_fields,
+                  hc
+                ) in
+                let PlaintextSome(plaintext: plaintext_t) = OpenFirstRecord(
+                  ciphertext,
+                  EffectiveAAD(th, caller_aad),
+                  i2r_key,
+                  nonce
+                ) in return(OpenSome(plaintext))
+                else return(OpenNone)
+              ) else return(OpenNone)
+            )
+          ) else return(OpenNone)
+       )
+     )
+  )

@@ -1,0 +1,326 @@
+(* expect: true true false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* The order of events in a Link's new-channel exchange: the two
+   correspondences of linkadopt.pv and linkconfirm.pv whose conclusion is
+   itself a correspondence. They are kept apart from the plain forms so that
+   a slow nested proof cannot hide those. *)
+
+(* A responder reads an echo and then a ready or a data record on the same
+   public channel. Without precise actions the solver merges those inputs
+   and cannot rebuild a trace for the reachability guards below. *)
+set preciseActions = true.
+
+(* BEGIN LINK EXCHANGE *)
+(* A Link's new-channel exchange, as seven files share it: linkadopt.pv
+   (adoption), linkadoptnested.pv (the order of its events), linkadoptinj.pv
+   (its injective form), linkconfirm.pv (confirmation and data),
+   linkabandon.pv (the abandoned record), linksecret.pv (secrecy) and
+   linkcontrol.pv (the controls). Everything from the marker comment above
+   to the one that ends this block is the same text in all seven, and
+   check.sh refuses to run if the copies differ.
+
+   A handshake is a fresh session secret held by one initiator and one
+   responder; its authentication is auth.pv's and is assumed here. One
+   handshake makes at most one candidate, as with a one-time prekey that is
+   consumed durably: the responder process below runs once per session
+   secret. linkrollback.pv removes that assumption.
+
+   Derivations. The Link root is the session's export under a reserved
+   label. The responder draws a salt, and the channel root is a function of
+   the Link root and that salt; each direction has its own key. The channel
+   tag is a second export and the salt travels in the clear, so both are
+   given to the attacker.
+
+   Exchange. The responder seals the answer as the first record of its
+   direction and sends it with the salt. The initiator derives the keys from
+   the salt it received, opens the answer and seals an echo with a nonce.
+   The responder adopts the channel when an echo opens, answers it with a
+   ready carrying that nonce, and starts its confirmation: an echo with a
+   nonce of its own, confirmed by a ready carrying that nonce or by an
+   application record. The initiator adopts on a ready carrying its own
+   nonce, on an echo, or on an application record; in the last two cases it
+   runs a confirmation of its own. An endpoint whose confirmation fails
+   seals one abandoned record and destroys the channel; the model lets a
+   confirming endpoint do that at any time.
+
+   Records travel on the public channel with their position in the clear,
+   as the sequence number of a record is. The attacker reads, drops, delays,
+   reorders, replays and replaces them.
+
+   Fresh values. Every nonce and position an endpoint uses once is drawn at
+   the start of its process, before it has received anything, and used where
+   the procedure draws it. A value that nobody sees before its first use is
+   the same value whenever it was drawn, so no behaviour changes. It matters
+   to the tool: ProVerif names a value by everything its process received
+   before drawing it, and the responder's confirmation nonce drawn after its
+   echo, with the initiator's drawn after that nonce, gave names that
+   contain each other without end.
+
+   Sound simplifications, each of which only adds behaviour: an initiator
+   may adopt one attempt more than once and keeps answering echoes and
+   sealing data after it has adopted; the lower-key endpoint's rule, which
+   only ever refuses an adoption, is left out (linkcross.pv has it); a
+   responder may abandon a channel it has confirmed.
+
+   Not modelled: every timer and backoff (the attempt deadline, the
+   confirmation and probe windows, the request and confirmation steps);
+   convergence and the absence of livelock; the candidate table, its size
+   and eviction; probes and what starts them; hints; the options digest and
+   the refusal frame; the handshake purpose record; sequence numbers, the
+   replay window, counts and the loss report; the truncation of the channel
+   tag and tag collisions; what the tag lets an observer link; rekeys.
+
+   Three instances, told apart by the first event argument. Each file runs
+   the ones its queries name:
+     caseNone       nothing is disclosed; the application may export from
+                    the session under any label that is not reserved, and
+                    the attacker learns every such export
+     caseOpenLabel  the Link root label is not reserved: the application
+                    exports under it and the attacker learns the value
+                    (control)
+     caseKeyHolder  the session secret is disclosed, as to a peer that
+                    holds it (control) *)
+
+const lblLinkRoot, lblTag, lblRefusal: bitstring.
+const dirI2R, dirR2I: bitstring.
+const tAnswer, tEcho, tReady, tData, tAbandoned: bitstring.
+const posZero: nonce.
+const caseNone, caseOpenLabel, caseKeyHolder: bitstring.
+
+fun linkexport(key, bitstring): key.
+fun linkroot(key, bitstring): key.
+fun linkkey(key, bitstring): key.
+
+free dataNoneI, dataNoneR, rootProbeNone: bitstring [private].
+free dataOpenI, dataOpenR, rootProbeOpen: bitstring [private].
+free dataKeyI, dataKeyR, rootProbeKey: bitstring [private].
+
+event RAnswered(bitstring, key).
+event IEchoed(bitstring, key, bitstring).
+event RAdopted(bitstring, key).
+event IAdoptedReady(bitstring, key).
+event IAdoptedEcho(bitstring, key).
+event IAdoptedData(bitstring, key, bitstring).
+event IAdopted(bitstring, key).
+event ISealedData(bitstring, key, bitstring).
+event RSealedData(bitstring, key, bitstring).
+event ROpenedData(bitstring, key, bitstring).
+event RConfirmedReady(bitstring, key).
+event RConfirmedData(bitstring, key).
+event RConfirmed(bitstring, key).
+event RAbandoned(bitstring, key).
+event IAbandoned(bitstring, key).
+event IAbandonAccepted(bitstring, key).
+event RAbandonAccepted(bitstring, key).
+
+(* The initiator once the channel is its current one: it answers an echo
+   with a ready carrying the same nonce, seals application data at the
+   position pd, and accepts an abandoned record. *)
+let InitiatorCurrent(kase: bitstring, root: key, dI: bitstring, pd: nonce) =
+  let kI = linkkey(root, dirI2R) in
+  let kR = linkkey(root, dirR2I) in
+  (
+    (
+      ! in(c, (q: nonce, x: bitstring));
+        let (=tEcho, e: bitstring) = adec(kR, q, dirR2I, x) in
+        new p: nonce;
+        out(c, (p, aenc(kI, p, dirI2R, (tReady, e))))
+    )
+    |
+    (
+      event ISealedData(kase, root, dI);
+      out(c, (pd, aenc(kI, pd, dirI2R, (tData, dI))))
+    )
+    |
+    (
+      in(c, (qa: nonce, xa: bitstring));
+      if adec(kR, qa, dirR2I, xa) = tAbandoned then
+      event IAbandonAccepted(kase, root)
+    )
+  ).
+
+(* The initiator's own confirmation, run when it adopted on an echo or on
+   data: an echo with the nonce cn at the position pc and, if it gives up,
+   one abandoned record at the position pa. *)
+let InitiatorConfirms(kase: bitstring, root: key, cn: bitstring,
+                      pc: nonce, pa: nonce) =
+  let kI = linkkey(root, dirI2R) in
+  out(c, (pc, aenc(kI, pc, dirI2R, (tEcho, cn))));
+  event IAbandoned(kase, root);
+  out(c, (pa, aenc(kI, pa, dirI2R, tAbandoned))).
+
+let LinkInitiator(kase: bitstring, sk: key, dI: bitstring) =
+  new n: bitstring;
+  new p0: nonce;
+  new pe: nonce;
+  new pd: nonce;
+  new cnE: bitstring;
+  new pcE: nonce;
+  new paE: nonce;
+  new cnD: bitstring;
+  new pcD: nonce;
+  new paD: nonce;
+  let base = linkexport(sk, lblLinkRoot) in
+  in(c, (salt: bitstring, a: bitstring));
+  let root = linkroot(base, salt) in
+  let kI = linkkey(root, dirI2R) in
+  let kR = linkkey(root, dirR2I) in
+  if adec(kR, posZero, dirR2I, a) = tAnswer then
+  event IEchoed(kase, root, n);
+  out(c, (p0, aenc(kI, p0, dirI2R, (tEcho, n))));
+  (
+    (
+      in(c, (q1: nonce, x1: bitstring));
+      let (=tReady, =n) = adec(kR, q1, dirR2I, x1) in
+      event IAdoptedReady(kase, root);
+      event IAdopted(kase, root);
+      InitiatorCurrent(kase, root, dI, pd)
+    )
+    |
+    (
+      in(c, (q2: nonce, x2: bitstring));
+      let (=tEcho, e2: bitstring) = adec(kR, q2, dirR2I, x2) in
+      event IAdoptedEcho(kase, root);
+      event IAdopted(kase, root);
+      out(c, (pe, aenc(kI, pe, dirI2R, (tReady, e2))));
+      (
+        InitiatorCurrent(kase, root, dI, pd)
+      | InitiatorConfirms(kase, root, cnE, pcE, paE)
+      )
+    )
+    |
+    (
+      in(c, (q3: nonce, x3: bitstring));
+      let (=tData, d3: bitstring) = adec(kR, q3, dirR2I, x3) in
+      event IAdoptedData(kase, root, d3);
+      event IAdopted(kase, root);
+      (
+        InitiatorCurrent(kase, root, dI, pd)
+      | InitiatorConfirms(kase, root, cnD, pcD, paD)
+      )
+    )
+    |
+    (
+      in(c, (q4: nonce, x4: bitstring));
+      if adec(kR, q4, dirR2I, x4) = tAbandoned then
+      event IAbandonAccepted(kase, root)
+    )
+  ).
+
+let LinkResponder(kase: bitstring, sk: key, dR: bitstring, probe: bitstring) =
+  new salt: bitstring;
+  new cn: bitstring;
+  new p1: nonce;
+  new p2: nonce;
+  new p7: nonce;
+  new p8: nonce;
+  let base = linkexport(sk, lblLinkRoot) in
+  let root = linkroot(base, salt) in
+  let kI = linkkey(root, dirI2R) in
+  let kR = linkkey(root, dirR2I) in
+  event RAnswered(kase, root);
+  out(c, (salt, aenc(kR, posZero, dirR2I, tAnswer)));
+  out(c, aenc(root, posZero, dirR2I, probe));
+  in(c, (q: nonce, x: bitstring));
+  let (=tEcho, n: bitstring) = adec(kI, q, dirI2R, x) in
+  event RAdopted(kase, root);
+  out(c, (p1, aenc(kR, p1, dirR2I, (tReady, n))));
+  out(c, (p2, aenc(kR, p2, dirR2I, (tEcho, cn))));
+  (
+    (
+      in(c, (q5: nonce, x5: bitstring));
+      let (=tReady, =cn) = adec(kI, q5, dirI2R, x5) in
+      event RConfirmedReady(kase, root);
+      event RConfirmed(kase, root)
+    )
+    |
+    (
+      in(c, (q6: nonce, x6: bitstring));
+      let (=tData, d6: bitstring) = adec(kI, q6, dirI2R, x6) in
+      event RConfirmedData(kase, root);
+      event RConfirmed(kase, root);
+      event ROpenedData(kase, root, d6)
+    )
+    |
+    (
+      event RAbandoned(kase, root);
+      out(c, (p7, aenc(kR, p7, dirR2I, tAbandoned)))
+    )
+    |
+    (
+      event RSealedData(kase, root, dR);
+      out(c, (p8, aenc(kR, p8, dirR2I, (tData, dR))))
+    )
+    |
+    (
+      ! in(c, (q9: nonce, x9: bitstring));
+        let (=tEcho, e9: bitstring) = adec(kI, q9, dirI2R, x9) in
+        new p9: nonce;
+        out(c, (p9, aenc(kR, p9, dirR2I, (tReady, e9))))
+    )
+    |
+    (
+      in(c, (q10: nonce, x10: bitstring));
+      if adec(kI, q10, dirI2R, x10) = tAbandoned then
+      event RAbandonAccepted(kase, root)
+    )
+  ).
+
+(* Nothing disclosed. The application exports under every label that is not
+   reserved and the attacker learns each value. *)
+let InstanceNone(kase: bitstring) =
+  ! new skN: key;
+    (
+      out(c, linkexport(skN, lblTag))
+    | LinkInitiator(kase, skN, dataNoneI)
+    | LinkResponder(kase, skN, dataNoneR, rootProbeNone)
+    | ( ! in(c, l: bitstring);
+          if l <> lblLinkRoot then
+          if l <> lblTag then
+          if l <> lblRefusal then
+          out(c, linkexport(skN, l)) )
+    ).
+
+(* Control: the Link root label is not reserved, and the attacker learns the
+   application's export under it. *)
+let InstanceOpenLabel(kase: bitstring) =
+  ! new skO: key;
+    (
+      out(c, linkexport(skO, lblTag))
+    | LinkInitiator(kase, skO, dataOpenI)
+    | LinkResponder(kase, skO, dataOpenR, rootProbeOpen)
+    | out(c, linkexport(skO, lblLinkRoot))
+    ).
+
+(* Control: the session secret is disclosed. *)
+let InstanceKeyHolder(kase: bitstring) =
+  ! new skK: key;
+    (
+      out(c, skK)
+    | LinkInitiator(kase, skK, dataKeyI)
+    | LinkResponder(kase, skK, dataKeyR, rootProbeKey)
+    ).
+(* END LINK EXCHANGE *)
+
+(* Responder adoption, with the order made explicit: the initiator sealed an
+   echo under the channel's keys, and it did so after the responder had
+   sealed the answer for this channel. *)
+query k: key, n: bitstring;
+  event(RAdopted(caseNone, k))
+  ==> (event(IEchoed(caseNone, k, n)) ==> event(RAnswered(caseNone, k))).
+
+(* Responder confirmation, with the order made explicit: the initiator
+   adopted the channel, and that adoption followed this responder's own. *)
+query k: key;
+  event(RConfirmed(caseNone, k))
+  ==> (event(IAdopted(caseNone, k)) ==> event(RAdopted(caseNone, k))).
+
+(* Reachability guards: the responder adopts, and it confirms in each of
+   its two ways. *)
+query k: key; event(RAdopted(caseNone, k)).
+query k: key; event(RConfirmedReady(caseNone, k)).
+query k: key; event(RConfirmedData(caseNone, k)).
+
+process
+  InstanceNone(caseNone)

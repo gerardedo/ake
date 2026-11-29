@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: Apache-2.0
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The minimum supported release line (go.mod's go 1.27.0, built with
+        # its latest patch), each release line between it and the stable
+        # one, and the current stable release.
+        go: ['1.27', 'stable']
+    steps:
+      # Actions are pinned to full commit SHAs (version in the comment) so a
+      # moved or compromised tag cannot change what CI runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go }}
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: vet
+        run: go vet ./... && (cd conformance && go vet ./...)
+      # An untyped constant above 2^31 used as an int compiles for a 64-bit
+      # target and not for a 32-bit one. Vet type-checks every package, its
+      # tests included, so this builds all of them for one 32-bit target
+      # without running anything.
+      - name: vet (32-bit)
+        run: GOOS=linux GOARCH=386 go vet ./... && (cd conformance && GOOS=linux GOARCH=386 go vet ./...)
+      # A blank line inside a package comment silently detaches everything
+      # above it from the rendered documentation. The synopsis is the line
+      # listings show, so it must also be a complete sentence.
+      - name: package docs
+        run: |
+          for pkg in . ./record ./prekey; do
+            doc="$(go list -f '{{.Name}}|{{.Doc}}' "$pkg")"
+            case "${doc#*|}" in
+              "Package ${doc%%|*} "*.) ;;
+              *) echo "$pkg: package synopsis is '${doc#*|}'"; exit 1 ;;
+            esac
+          done
+      # CI does not run ProVerif. It checks that the recorded results still
+      # describe the checked-in models: every model is listed in the manifest
+      # with its current hash. RESULTS.md pins that manifest and the per-query
+      # replay plan, including the effective input and search setting.
+      - name: formal manifest matches recorded run
+        run: |
+          cd formal/proverif
+          sha256sum -c MODEL-SHA256SUMS
+          for f in ake.pvl *.pv check.sh replay.py; do
+            grep -q "  $f\$" MODEL-SHA256SUMS || { echo "$f is not in MODEL-SHA256SUMS"; exit 1; }
+          done
+          grep -qx "$(sha256sum MODEL-SHA256SUMS | cut -d' ' -f1)" RESULTS.md
+          python3 -I replay.py --check-plan > "$RUNNER_TEMP/proverif-plan.tsv"
+          grep -qx "$(sha256sum "$RUNNER_TEMP/proverif-plan.tsv" | cut -d' ' -f1)" RESULTS.md
+      # CI does not run CryptoVerif, which has to be built from source. It
+      # checks that the recorded results still describe the checked-in
+      # games: the checker, every game and every assumption interface are
+      # listed in the manifest with their current hashes, and RESULTS.md
+      # names that manifest.
+      - name: cryptoverif manifest matches recorded run
+        run: |
+          cd formal/cryptoverif
+          sha256sum -c SHA256SUMS
+          for f in check.sh check-fork.py *.ocv assumptions/*.ocvl pins/*.txt; do
+            grep -q "  $f\$" SHA256SUMS || { echo "$f is not in SHA256SUMS"; exit 1; }
+          done
+          grep -qx "$(sha256sum SHA256SUMS | cut -d' ' -f1)" RESULTS.md
+      # CI does not run TLC. It checks that the recorded bounded temporal
+      # results describe every checked-in model, configuration and driver.
+      - name: temporal manifest matches recorded run
+        run: |
+          cd formal/temporal
+          sha256sum -c SHA256SUMS
+          expected="$(printf '%s\n' *.tla *.cfg README.md check.sh | sort -u)"
+          listed="$(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | sort)"
+          test "$expected" = "$listed"
+          grep -qx "$(sha256sum SHA256SUMS | cut -d' ' -f1)" RESULTS.md
+      # The TeX sources are the canonical computational argument. The
+      # manifest also pins the committed PDF and must list every build input.
+      - name: computational note manifest
+        run: |
+          cd formal/computational
+          sha256sum -c SHA256SUMS
+          expected="$(printf '%s\n' Makefile references.bib *.tex ake.pdf | sort)"
+          listed="$(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | sort)"
+          test "$expected" = "$listed"
+      # ANALYSIS.md records the digests of the committed note, its manifest
+      # and the CryptoVerif manifest. Each must be the current one, and it
+      # must record no other digest.
+      - name: assurance map records the current formal digests
+        run: |
+          current="$(sha256sum formal/computational/ake.pdf formal/computational/SHA256SUMS formal/cryptoverif/SHA256SUMS | cut -d' ' -f1)"
+          for digest in $current; do
+            grep -qF "$digest" ANALYSIS.md || { echo "ANALYSIS.md does not record $digest"; exit 1; }
+          done
+          for digest in $(grep -oiE '[0-9a-f]{64}' ANALYSIS.md); do
+            printf '%s\n' "$current" | grep -qx "$digest" || { echo "ANALYSIS.md records the stale digest $digest"; exit 1; }
+          done
+      # Run the release of staticcheck for the minimum supported Go line once.
+      - name: staticcheck
+        if: matrix.go == '1.27'
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+          staticcheck ./... && (cd conformance && staticcheck ./...)
+      - name: module integrity
+        run: go mod verify && (cd conformance && go mod verify)
+      # Standard-library advisories are judged against the current toolchain.
+      - name: govulncheck
+        if: matrix.go == 'stable'
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
+          govulncheck ./... && (cd conformance && govulncheck ./...)
+      # Both runs include TestPythonCrossCheck, whose separate Python
+      # implementation reconstructs the root KAT's framing and classical
+      # derivations while consuming the fixture's post-quantum values. Opt in
+      # explicitly so a missing
+      # interpreter fails this repository's CI without affecting consumers
+      # whose own environments happen to set CI.
+      # The race detector makes the randomized and simulated tests several
+      # times slower, so the race run uses -short, which cuts their iteration
+      # counts and the spans of virtual time they simulate, and skips the
+      # tests AGENTS.md names, which write dumps of the heap or measure a
+      # Delivery over long traffic and run only in the full run. The full
+      # sizes run once without it. Each of the two runs gives go test a time
+      # limit of its own for each package, sized for a hosted runner: there,
+      # even at short sizes, packages record and internal/reference take more
+      # than ten minutes under the race detector, and at full size one
+      # package takes several minutes on a fast machine.
+      - name: test (race, short)
+        env:
+          AKE_CROSSCHECK: "1"
+        run: go test -race -short -count=1 -timeout 60m ./... && (cd conformance && go test -race -short -count=1 -timeout 60m ./...)
+      # A test skips under -short only through the helper skipInShortMode of
+      # its package, whose reason begins with "skipped under -short: ". A
+      # verbose short run of the root module therefore reports as many skips
+      # as AGENTS.md counts for this release line, each with that reason,
+      # and a skip there made in another way, without that reason, changes
+      # one of the two numbers. The conformance module, the other release
+      # lines and a skip whose reason copies the helper's are not seen. The
+      # Python cross-check is turned on as in the other runs, so that it
+      # does not skip. The run's output goes to the log as well as to the
+      # file, and the bash shell of the step fails it when go test fails
+      # before tee, so a failing test shows in the log of the step it fails.
+      - name: test (short skips)
+        if: matrix.go == '1.27'
+        env:
+          AKE_CROSSCHECK: "1"
+        shell: bash
+        run: |
+          go test -short -count=1 -v ./... | tee "$RUNNER_TEMP/short.txt"
+          skips=$(grep -c -e '--- SKIP: ' "$RUNNER_TEMP/short.txt" || true)
+          reasons=$(grep -c -e ': skipped under -short: ' "$RUNNER_TEMP/short.txt" || true)
+          echo "skips: $skips, with the reason of the helper: $reasons"
+          test "$skips" -eq 7 && test "$reasons" -eq 7
+      - name: test (full)
+        env:
+          AKE_CROSSCHECK: "1"
+        run: go test -count=1 -timeout 60m ./... && (cd conformance && go test -count=1 -timeout 60m ./...)
+      # Go 1.27 defaults to encoding/json/v2. The public text forms also
+      # document their behavior under the retained v1 implementation, so the
+      # minimum release line exercises that build explicitly.
+      - name: test (encoding/json v1)
+        if: matrix.go == '1.27'
+        run: GOEXPERIMENT=nojsonv2 go test -short -count=1 -timeout 30m ./...
+      # Each package of this module that has tests has one that runs a copy
+      # of itself with GODEBUG=fips140=only and goes through the package's
+      # API there, and each such test's name ends in FIPS140OnlyMode. The
+      # other runs include them; this step runs them alone, so that FIPS
+      # 140-only mode passes or fails as a step of its own. Each such test
+      # logs one line, which names its package and is the text counted
+      # here, once its copy found the mode enforced, skipped nothing, and
+      # reached its own last statement after each of its exercises reached
+      # its call of done, and a copy with GODEBUG=fips140=on failed at that
+      # check. The step requires exactly one such line for each package
+      # listed, so a test that is skipped, or returns before that, fails it
+      # for its package, and a line logged twice in one package does not
+      # stand in for another.
+      - name: test (FIPS 140-only)
+        shell: bash
+        run: |
+          go test -count=1 -timeout 20m -v -run 'FIPS140OnlyMode$' ./... | tee "$RUNNER_TEMP/fips.txt"
+          for pkg in edo.dev/ake edo.dev/ake/prekey edo.dev/ake/record edo.dev/ake/internal/reference edo.dev/ake/internal/xmss; do
+            n=$(grep -c -F -e ": FIPS 140-only mode held in $pkg: enforced in one copy, refused in a copy with fips140=on" "$RUNNER_TEMP/fips.txt" || true)
+            test "$n" -eq 1 || { echo "$pkg: $n lines say that FIPS 140-only mode held, want one"; exit 1; }
+          done
+      # The same tests built with the ML-DSA-capable frozen Go Cryptographic
+      # Module v1.26.0 in place of the module of the toolchain's own source.
+      - name: test (FIPS 140-only, GOFIPS140)
+        shell: bash
+        run: |
+          GOFIPS140=v1.26.0 go test -count=1 -timeout 20m -v -run 'FIPS140OnlyMode$' ./... | tee "$RUNNER_TEMP/fips.txt"
+          for pkg in edo.dev/ake edo.dev/ake/prekey edo.dev/ake/record edo.dev/ake/internal/reference edo.dev/ake/internal/xmss; do
+            n=$(grep -c -F -e ": FIPS 140-only mode held in $pkg: enforced in one copy, refused in a copy with fips140=on" "$RUNNER_TEMP/fips.txt" || true)
+            test "$n" -eq 1 || { echo "$pkg: $n lines say that FIPS 140-only mode held, want one"; exit 1; }
+          done
+      # Under the older frozen module, both key creation and authentication
+      # of a valid composite bundle must fail closed.
+      - name: test (frozen FIPS module refuses hybrid authentication)
+        shell: bash
+        run: |
+          AKE_EXPECT_MLDSA_UNAVAILABLE=1 GOFIPS140=v1.0.0 GODEBUG=fips140=only go test -count=1 -v -run '^TestFrozenFIPSModuleRefusesHybridAuthentication$' . | tee "$RUNNER_TEMP/fips-refusal.txt"
+          grep -Fq ": v1.0.0 refused hybrid identity generation, restoration and bundle verification" "$RUNNER_TEMP/fips-refusal.txt"
+      # Vet for a 32-bit target type-checks and runs nothing. A length read
+      # from the wire that is converted to an int before it is bounded, or a
+      # count that needs more than 32 bits, fails only when the code runs
+      # there, so the short suite of the root module runs for one 32-bit
+      # target as well. The runner executes a 386 binary directly.
+      - name: test (32-bit, short)
+        run: GOARCH=386 go test -short -count=1 -timeout 30m ./...
+      # The record vectors come from a Python script that derives every key
+      # and seals every record without this module's Go code. It needs only
+      # the standard library, and -I keeps the environment and the working
+      # directory out of its import path. Its output must be the checked-in
+      # file, byte for byte.
+      - name: record vectors match their generator
+        if: matrix.go == 'stable'
+        shell: bash
+        run: python3 -I record/testdata/generate.py | cmp - record/testdata/kat.json
+      - name: statement XMSS vectors match their generator
+        if: matrix.go == 'stable'
+        shell: bash
+        run: |
+          python3 -I testdata/generate_statement_xmss.py
+          git diff --exit-code -- testdata/statement-xmss-kat.json
+      - name: benchmark smoke
+        if: matrix.go == 'stable'
+        run: go test -run '^$' -bench . -benchtime 1x ./... && (cd conformance && go test -run '^$' -bench . -benchtime 1x ./...)
+      # -fuzzminimizetime 1x: a decoder target that finds new coverage would
+      # otherwise spend most of a short run minimizing the input that found
+      # it, and little of it fuzzing.
+      - name: fuzz smoke
+        if: matrix.go == 'stable'
+        run: |
+          while read -r package target; do
+            go test "$package" -list "^${target}\$" > /tmp/fuzz-targets
+            grep -qx "$target" /tmp/fuzz-targets || {
+              echo "missing fuzz target $package:$target"
+              cat /tmp/fuzz-targets
+              exit 1
+            }
+            go test "$package" -run '^$' -fuzz "^${target}\$" -fuzztime 20s -fuzzminimizetime 1x
+          done <<'EOF'
+          . FuzzUnmarshalBundle
+          . FuzzUnmarshalOneTimePreKey
+          . FuzzUnmarshalInitialMessage
+          . FuzzUnmarshalEnvelope
+          . FuzzAcceptFailsClosed
+          . FuzzAcceptResignedMaliciousInput
+          . FuzzVerifyPublicRecords
+          . FuzzUnmarshalStatementKeyCertificate
+          . FuzzVerifyStatementFailsClosed
+          . FuzzStatementPrivateStateFailsClosed
+          ./internal/xmss FuzzVerify
+          ./internal/xmss FuzzSignFailsClosed
+          ./prekey FuzzPrekeyManagerModel
+          ./record FuzzReplayWindowReference
+          ./record FuzzRatchetStateMachine
+          ./record FuzzOpenDuringRekey
+          ./record FuzzDriverHostilePeer
+          ./record FuzzLinkHostilePeer
+          EOF
+
+  # The TeX sources are the canonical computational argument and ake.pdf is
+  # derived from them. This job rebuilds the PDF with the pinned Tectonic and
+  # the Makefile's fixed SOURCE_DATE_EPOCH, and fails unless the rebuilt
+  # bytes match SHA256SUMS: make clean removes the committed PDF first, so
+  # the check reads the rebuilt one, and the Makefile refuses any other
+  # Tectonic. It is a job of its own so that it runs once, outside the Go
+  # matrix. Tectonic fetches its TeX bundle over the network on first use.
+  note:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The release archive is pinned by its SHA-256, as the actions are by
+      # their commits, so a replaced asset cannot change what builds the note.
+      - name: install Tectonic 0.17.0
+        run: |
+          archive=tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/$archive"
+          echo "8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/tectonic"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/tectonic"
+          echo "$RUNNER_TEMP/tectonic" >> "$GITHUB_PATH"
+      - name: computational note rebuilds to its digest
+        run: |
+          cd formal/computational
+          make clean
+          make
+          sha256sum -c SHA256SUMS

@@ -1,0 +1,119 @@
+(* expect: true false true true true true true true false false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+free idA, idB: bitstring.
+
+query mB: G, pkB: pkey, ctx: bitstring, id: bitstring, ts: bitstring, spk: G;
+  event(InitiatorAccepted(mB, pkB, ctx, id, ts, spk)) && event(HonestIdentity(pkB))
+  ==> event(PrekeySigned(pkB, ctx, id, ts, spk)) || event(LeakIdentity(pkB)).
+
+(* Expected attack: identity-key compromise permits forged publication. *)
+query mB: G, pkB: pkey, ctx: bitstring, id: bitstring, ts: bitstring, spk: G;
+  event(InitiatorAccepted(mB, pkB, ctx, id, ts, spk)) && event(HonestIdentity(pkB))
+  ==> event(PrekeySigned(pkB, ctx, id, ts, spk)).
+
+query mB: G, pkB: pkey, ctx: bitstring, id: bitstring, ts: bitstring,
+      spkid: bitstring, spk: G, otkid: bitstring, otk: G, mk: kempk;
+  event(InitiatorAcceptedOTK(mB, pkB, ctx, id, ts, spkid, spk, otkid, otk, mk))
+      && event(HonestIdentity(pkB))
+  ==> event(OTKSigned(pkB, ctx, id, ts, spkid, spk, otkid, otk, mk))
+      || event(LeakIdentity(pkB)).
+
+(* Explicit initiator signatures preserve authentication even if every
+   receiver prekey secret is compromised. *)
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+      && event(HonestIdentity(rawA))
+  ==> event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                             ctx, app, th))
+      || event(LeakIdentity(rawA)).
+
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  inj-event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+      && event(HonestIdentity(rawA))
+  ==> inj-event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                                 ctx, app, th))
+      || event(LeakIdentity(rawA)).
+
+(* The receiver opens only for the initiator id and identity key supplied by
+   its external trust decision. *)
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+  ==> event(TrustedInitiator(a, rawA)).
+
+query pkB: pkey, rawA: pkey, th: bitstring;
+  event(InitiatorOpenedReply(pkB, rawA, th)) && event(HonestIdentity(pkB))
+  ==> event(ReceiverReplied(pkB, rawA, th)) || event(LeakIdentity(pkB)).
+
+(* Named prekey-compromise impersonation query: the same strong agreement as
+   query 4 has no LeakSPK exception, so revealing every receiver prekey secret
+   is tolerated. *)
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+      && event(LeakSPK(spk))
+      && event(HonestIdentity(rawA))
+  ==> event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                             ctx, app, th))
+      || event(LeakIdentity(rawA)).
+
+(* Reachability guards for each event family used as a correspondence
+   antecedent. Matching witnesses keep leaked keys from satisfying the guards
+   through attacker-only traces. Expected false means ProVerif finds the
+   corresponding honest execution. *)
+query mB: G, pkB: pkey, ctx: bitstring, id: bitstring, ts: bitstring, spk: G;
+  event(InitiatorAccepted(mB, pkB, ctx, id, ts, spk))
+      && event(PrekeySigned(pkB, ctx, id, ts, spk)).
+
+query mB: G, pkB: pkey, ctx: bitstring, id: bitstring, ts: bitstring,
+      spkid: bitstring, spk: G, otkid: bitstring, otk: G, mk: kempk;
+  event(InitiatorAcceptedOTK(mB, pkB, ctx, id, ts, spkid, spk, otkid, otk,
+                             mk))
+      && event(OTKSigned(pkB, ctx, id, ts, spkid, spk, otkid, otk, mk)).
+
+(* Also require the attacker to obtain this run's decapsulation key. The
+   guard then needs a concrete leak recipe as well as the matching honest
+   events. It cannot pass on a conditional trace that presumes the key. *)
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, k: kemsk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, kempkof(k),
+                       ctx, app, th))
+      && event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk,
+                                kempkof(k), ctx, app, th))
+      && attacker(k).
+
+query pkB: pkey, rawA: pkey, th: bitstring, k: kemsk, m: G,
+      a: bitstring, b: bitstring, ek: G, ct: kemct, spk: G, otk: G,
+      ctx: bitstring, app: bitstring;
+  event(InitiatorOpenedReply(pkB, rawA, th)) && event(ReceiverReplied(pkB, rawA, th))
+      && event(ReceiverOpened(m, rawA, pkB, a, b, ek, ct, spk, otk,
+                              kempkof(k), ctx, app, th))
+      && attacker(k).
+
+process
+  new mlA: mlsecret; new edA: edsecret; new xA: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  new mlB: mlsecret; new edB: edsecret; new xB: exponent;
+  let ikB = privateIdentity(mlB, edB, xB) in
+  let pkA = publicOf(ikA) in
+  let pkB = publicOf(ikB) in
+  event HonestIdentity(publicOf(ikA));
+  event HonestIdentity(publicOf(ikB));
+  out(c, (pkA, pkB));
+  (
+    (! in(c, peer: pkey); Initiator(ikA, idA, peer, pubPayload))
+  | (! Responder(ikB, idB, idA, pkA, pubReply))
+  | (event LeakIdentity(publicOf(ikA)); out(c, ikA))
+  | (event LeakIdentity(publicOf(ikB)); out(c, ikB))
+  | (! get spkSecrets(s: exponent) in event LeakSPK(exp(g, s)); out(c, s))
+  | (! get otkSecrets(o: exponent) in event LeakOTK(exp(g, o)); out(c, o))
+  | (! get kemSecrets(k: kemsk) in event LeakKEM(kempkof(k)); out(c, k))
+  )

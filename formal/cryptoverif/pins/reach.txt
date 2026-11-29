@@ -1,0 +1,8 @@
+RESULT Proved indistinguishability between game 1 and game 2 up to probability AdvSessionExpand(time_6, 1) + AdvSessionExpand(time_5, 1) + 2 * AdvExpand(time_2, 3) + AdvOuter(time_3, 2) + AdvInner(time_4, 2) + AdvKEMCCA(time_1, 1, 1, 0) + 2 / |leaf_t| + 2 / |image_t|
+RESULT time_1 = time + time(context for game 12) = time(2-proj-EncapPair) + 2 * time(KDFInfo) + 2 * time(1-proj-EncapPair) + 2 * time(CoreExpand) + 2 * time(OuterDPRF) + 2 * time(InnerDPRF) + 2 * time(SessionExpand) + time
+RESULT time_2 = time_7 + 2 * time(CoreExpand)
+RESULT time_3 = time_7 + 2 * time(CoreExpand)
+RESULT time_4 = time_7 + 2 * time(CoreExpand) + 2 * time(OuterDPRF) + 2 * time(InnerDPRF)
+RESULT time_5 = time(SessionExpand) + time
+RESULT time_6 = time
+RESULT time_7 = time + time(context for game 18) = time(encap_r) + time(2-proj-EncapPair) + 2 * time(KDFInfo) + 3 * time(KEMPublic) + 2 * time(SessionExpand) + time

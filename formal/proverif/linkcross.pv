@@ -1,0 +1,355 @@
+(* expect: true true false false false false false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Crossed new-channel exchanges between two endpoints of a Link. Each
+   endpoint starts one handshake toward the other, so each is the initiator
+   of its own channel and may become the responder of the other's. The
+   question is whether both can end up as the responder of the other's
+   channel: two endpoints that each hold a channel, and not the same one.
+
+   linkadopt.pv says what one exchange guarantees. This model adds the
+   state an endpoint keeps across the two exchanges, as two state machines.
+
+   Endpoint state. One private channel per endpoint is used as a cell that
+   holds (attempt, candidate). Every step takes the value out of the cell
+   and puts the next one back.
+     attempt    pending (handshake sent, no answer yet); answered (the
+                answer opened: channel root and echo nonce); or gone
+     candidate  none, or the channel root of the peer's handshake, which
+                this endpoint answered
+   Steps of an endpoint:
+     answer     no candidate            -> candidate; sends salt and answer.
+                                           At most once: one handshake, one
+                                           candidate
+     echo       attempt pending         -> attempt answered; sends an echo
+     adopt as   candidate held, an echo -> attempt gone, no candidate; sends
+     responder  opens on it                a ready and a confirmation echo
+     adopt as   attempt answered, and   -> attempt gone, no candidate; an
+     initiator  a ready with its nonce,    echo is answered with a ready
+                an echo or application
+                data opens on it
+     confirm    after adopting as responder: a ready carrying the
+                confirmation nonce, or application data, opens
+     deadline   attempt pending or      -> attempt gone; the lower-key
+                answered                   endpoint whose attempt was
+                                           answered also loses its candidate
+   Adoption therefore destroys the attempt and the candidate, as in the
+   procedure. The lower-key endpoint L decides between the two channels: it
+   does not adopt as responder while its own attempt is answered. The
+   higher-key endpoint H has no such rule.
+
+   Network. Answers, echoes, readies and data travel on the public channel
+   with their positions in the clear: the attacker reads, drops, delays,
+   reorders and replays them.
+
+   Bound. One handshake in each direction, and one life of each endpoint:
+   no restart, and no new handshake after a deadline or a failed
+   confirmation. Nothing is claimed beyond that; the searches and
+   simulations in the Go tests cover restarts and repeated attempts.
+
+   Restriction. As in rekeyprocedure.pv: ProVerif keeps every value written
+   to a private channel readable for ever, so each cell value carries a
+   fresh stamp, each read records CellRead(stamp read, stamp of the read),
+   and the restriction says a stamp is read at most once. A stamp is created
+   immediately before the one output that carries it and the cell channel is
+   never given to the attacker, so this is a fact about the process. The
+   answer step's cell input is marked precise for the same kind of reason:
+   it runs once and receives one value.
+
+   Cell writes. A step writes the cell as its last action, or beside what
+   follows it and never before it. An output on a private channel is a
+   synchronous communication: a process that continued after one would be
+   stopped until some other step read the value, and a trace would have to
+   contain that unrelated read. An endpoint that has adopted therefore puts
+   its state back in parallel with acting on the adopted channel. Both forms
+   give the same clauses; only the second lets ProVerif reconstruct the
+   traces the reachability guards ask for.
+
+   Sound simplifications, each of which only adds behaviour: after adopting,
+   an endpoint keeps answering echoes and sealing data on that channel even
+   if it later adopts another; a responder may confirm a channel it has
+   since replaced. A step attempted when its precondition does not hold
+   takes the cell value and stops, so that endpoint does nothing further;
+   every sequence of steps whose preconditions hold remains possible.
+
+   Not modelled: what linkadopt.pv leaves out; the initiator's own
+   confirmation and the abandoned record; that an unconfirmed responder
+   gives its channel up (a timer), and everything that follows from it.
+
+   Three independent instances, told apart by the first event argument:
+     caseStrict     the procedure without deadlines
+     caseFull       the procedure with deadlines
+     caseNoDecider  L adopts as responder whatever its attempt, and there
+                    are no deadlines: the procedure without its
+                    deciding rule (control) *)
+
+type stamp.
+
+const lblLinkRoot: bitstring.
+const dirI2R, dirR2I: bitstring.
+const tAnswer, tEcho, tReady, tData: bitstring.
+const posZero: nonce.
+const caseStrict, caseFull, caseNoDecider: bitstring.
+const endL, endH: bitstring.
+
+fun linkexport(key, bitstring): key.
+fun linkroot(key, bitstring): key.
+fun linkkey(key, bitstring): key.
+
+const aPending, aGone: bitstring.
+fun aAnswered(key, bitstring): bitstring [data].
+const cNone: bitstring.
+fun cHeld(key): bitstring [data].
+
+event CellRead(stamp, stamp).
+event IEchoed(bitstring, bitstring, key).
+event IAdopted(bitstring, bitstring, key).
+event RAdopted(bitstring, bitstring, key).
+event RConfirmed(bitstring, bitstring, key).
+
+(* A cell value is read at most once; see "Restriction" above. *)
+restriction s: stamp, x: stamp, y: stamp;
+  event(CellRead(s, x)) && event(CellRead(s, y)) ==> x = y.
+
+(* Without deadlines the two endpoints never both adopt, as responder, the
+   other's channel. *)
+query x: key, y: key;
+  event(RAdopted(caseStrict, endL, x)) && event(RAdopted(caseStrict, endH, y))
+  ==> false.
+(* With deadlines they never both adopt it and confirm it. *)
+query x: key, y: key;
+  event(RConfirmed(caseFull, endL, x)) && event(RConfirmed(caseFull, endH, y))
+  ==> false.
+
+(* Expected attack, the split the confirmation exists for: with deadlines
+   both can adopt the other's channel. L's attempt is answered and reaches
+   its deadline while its echo is still in flight; L then answers H's
+   handshake and adopts H's channel; the late echo makes H adopt L's. By the
+   query above the two adoptions are not both confirmed. *)
+query x: key, y: key;
+  event(RAdopted(caseFull, endL, x)) && event(RAdopted(caseFull, endH, y))
+  ==> false.
+(* Control: without the lower-key rule the crossing needs no deadline. Both
+   echoes cross and each endpoint adopts the other's channel. *)
+query x: key, y: key;
+  event(RAdopted(caseNoDecider, endL, x)) && event(RAdopted(caseNoDecider, endH, y))
+  ==> false.
+
+(* Reachability guards: each endpoint adopts as responder without
+   deadlines; each endpoint confirms with deadlines; L adopts its own
+   channel as initiator. *)
+query x: key; event(RAdopted(caseStrict, endL, x)).
+query y: key; event(RAdopted(caseStrict, endH, y)).
+query x: key; event(RConfirmed(caseFull, endL, x)).
+query y: key; event(RConfirmed(caseFull, endH, y)).
+query y: key; event(IAdopted(caseStrict, endL, y)).
+
+(* After adopting as initiator: answers an echo with a ready, seals data. *)
+let InitiatorCurrent(root: key) =
+  (
+    ! in(c, (q: nonce, x: bitstring));
+      let (=tEcho, e: bitstring) = adec(linkkey(root, dirR2I), q, dirR2I, x) in
+      new p: nonce;
+      out(c, (p, aenc(linkkey(root, dirI2R), p, dirI2R, (tReady, e))))
+  )
+  |
+  (
+    ! new d: bitstring;
+      new pd: nonce;
+      out(c, (pd, aenc(linkkey(root, dirI2R), pd, dirI2R, (tData, d))))
+  ).
+
+(* After adopting as responder: the ready, the confirmation echo, the
+   confirmation itself, data, and a ready for each further echo. *)
+let ResponderCurrent(kase: bitstring, me: bitstring, root: key, n: bitstring) =
+  new cn: bitstring;
+  new p1: nonce;
+  new p2: nonce;
+  out(c, (p1, aenc(linkkey(root, dirR2I), p1, dirR2I, (tReady, n))));
+  out(c, (p2, aenc(linkkey(root, dirR2I), p2, dirR2I, (tEcho, cn))));
+  (
+    (
+      in(c, (q1: nonce, x1: bitstring));
+      let (=tReady, =cn) = adec(linkkey(root, dirI2R), q1, dirI2R, x1) in
+      event RConfirmed(kase, me, root)
+    )
+    |
+    (
+      in(c, (q2: nonce, x2: bitstring));
+      let (=tData, d2: bitstring) = adec(linkkey(root, dirI2R), q2, dirI2R, x2) in
+      event RConfirmed(kase, me, root)
+    )
+    |
+    (
+      ! new d3: bitstring;
+        new p3: nonce;
+        out(c, (p3, aenc(linkkey(root, dirR2I), p3, dirR2I, (tData, d3))))
+    )
+    |
+    (
+      ! in(c, (q4: nonce, x4: bitstring));
+        let (=tEcho, e4: bitstring) = adec(linkkey(root, dirI2R), q4, dirI2R, x4) in
+        new p4: nonce;
+        out(c, (p4, aenc(linkkey(root, dirR2I), p4, dirR2I, (tReady, e4))))
+    )
+  ).
+
+(* answer: the peer's handshake becomes this endpoint's candidate. *)
+let RAccept(cell: channel, peerSk: key) =
+  in(cell, (s: stamp, att: bitstring, =cNone)) [precise];
+  new s2: stamp;
+  event CellRead(s, s2);
+  new salt: bitstring;
+  let root = linkroot(linkexport(peerSk, lblLinkRoot), salt) in
+  out(c, (salt, aenc(linkkey(root, dirR2I), posZero, dirR2I, tAnswer)));
+  out(cell, (s2, att, cHeld(root))).
+
+(* echo: the answer to this endpoint's own handshake opens. *)
+let IAnswer(kase: bitstring, me: bitstring, cell: channel, sk: key) =
+  in(c, (salt: bitstring, a: bitstring));
+  in(cell, (s: stamp, =aPending, cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let root = linkroot(linkexport(sk, lblLinkRoot), salt) in
+  if adec(linkkey(root, dirR2I), posZero, dirR2I, a) = tAnswer then
+  new n: bitstring;
+  new p: nonce;
+  event IEchoed(kase, me, root);
+  out(c, (p, aenc(linkkey(root, dirI2R), p, dirI2R, (tEcho, n))));
+  out(cell, (s2, aAnswered(root, n), cd)).
+
+(* adopt as initiator, on a ready carrying the attempt's nonce. *)
+let IAdoptReady(kase: bitstring, me: bitstring, cell: channel) =
+  in(c, (q: nonce, x: bitstring));
+  in(cell, (s: stamp, aAnswered(root: key, n: bitstring), cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let (=tReady, =n) = adec(linkkey(root, dirR2I), q, dirR2I, x) in
+  event IAdopted(kase, me, root);
+  (out(cell, (s2, aGone, cNone)) | InitiatorCurrent(root)).
+
+(* adopt as initiator, on an echo: answered with a ready. *)
+let IAdoptEcho(kase: bitstring, me: bitstring, cell: channel) =
+  in(c, (q: nonce, x: bitstring));
+  in(cell, (s: stamp, aAnswered(root: key, n: bitstring), cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let (=tEcho, e: bitstring) = adec(linkkey(root, dirR2I), q, dirR2I, x) in
+  event IAdopted(kase, me, root);
+  new p: nonce;
+  out(c, (p, aenc(linkkey(root, dirI2R), p, dirI2R, (tReady, e))));
+  (out(cell, (s2, aGone, cNone)) | InitiatorCurrent(root)).
+
+(* adopt as initiator, on application data. *)
+let IAdoptData(kase: bitstring, me: bitstring, cell: channel) =
+  in(c, (q: nonce, x: bitstring));
+  in(cell, (s: stamp, aAnswered(root: key, n: bitstring), cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let (=tData, d: bitstring) = adec(linkkey(root, dirR2I), q, dirR2I, x) in
+  event IAdopted(kase, me, root);
+  (out(cell, (s2, aGone, cNone)) | InitiatorCurrent(root)).
+
+(* adopt as responder while this endpoint's own attempt is pending. *)
+let RAdoptPending(kase: bitstring, me: bitstring, cell: channel) =
+  in(c, (q: nonce, x: bitstring));
+  in(cell, (s: stamp, =aPending, cHeld(root: key)));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let (=tEcho, n: bitstring) = adec(linkkey(root, dirI2R), q, dirI2R, x) in
+  event RAdopted(kase, me, root);
+  (out(cell, (s2, aGone, cNone)) | ResponderCurrent(kase, me, root, n)).
+
+(* adopt as responder after this endpoint's own attempt is gone. *)
+let RAdoptGone(kase: bitstring, me: bitstring, cell: channel) =
+  in(c, (q: nonce, x: bitstring));
+  in(cell, (s: stamp, =aGone, cHeld(root: key)));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let (=tEcho, n: bitstring) = adec(linkkey(root, dirI2R), q, dirI2R, x) in
+  event RAdopted(kase, me, root);
+  (out(cell, (s2, aGone, cNone)) | ResponderCurrent(kase, me, root, n)).
+
+(* adopt as responder while this endpoint's own attempt is answered. The
+   lower-key endpoint has no such step. *)
+let RAdoptAnswered(kase: bitstring, me: bitstring, cell: channel) =
+  in(c, (q: nonce, x: bitstring));
+  in(cell, (s: stamp, aAnswered(r0: key, n0: bitstring), cHeld(root: key)));
+  new s2: stamp;
+  event CellRead(s, s2);
+  let (=tEcho, n: bitstring) = adec(linkkey(root, dirI2R), q, dirI2R, x) in
+  event RAdopted(kase, me, root);
+  (out(cell, (s2, aGone, cNone)) | ResponderCurrent(kase, me, root, n)).
+
+(* deadline of an attempt that was never answered: the candidate stays. *)
+let DeadlinePending(cell: channel) =
+  in(cell, (s: stamp, =aPending, cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  out(cell, (s2, aGone, cd)).
+
+(* deadline of an answered attempt at the higher-key endpoint: the candidate
+   stays. *)
+let DeadlineAnsweredH(cell: channel) =
+  in(cell, (s: stamp, aAnswered(r0: key, n0: bitstring), cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  out(cell, (s2, aGone, cd)).
+
+(* deadline of an answered attempt at the lower-key endpoint: the candidate
+   is destroyed with it. *)
+let DeadlineAnsweredL(cell: channel) =
+  in(cell, (s: stamp, aAnswered(r0: key, n0: bitstring), cd: bitstring));
+  new s2: stamp;
+  event CellRead(s, s2);
+  out(cell, (s2, aGone, cNone)).
+
+(* The steps both endpoints have in every instance. *)
+let Endpoint(kase: bitstring, me: bitstring, cell: channel, sk: key, peerSk: key) =
+    RAccept(cell, peerSk)
+  | (! IAnswer(kase, me, cell, sk))
+  | (! IAdoptReady(kase, me, cell))
+  | (! IAdoptEcho(kase, me, cell))
+  | (! IAdoptData(kase, me, cell))
+  | (! RAdoptPending(kase, me, cell))
+  | (! RAdoptGone(kase, me, cell)).
+
+process
+  (
+    new skLs: key; new skHs: key;
+    new cellLs: channel; new cellHs: channel;
+    new s0Ls: stamp; new s0Hs: stamp;
+    (
+      out(cellLs, (s0Ls, aPending, cNone)) | out(cellHs, (s0Hs, aPending, cNone))
+    | Endpoint(caseStrict, endL, cellLs, skLs, skHs)
+    | Endpoint(caseStrict, endH, cellHs, skHs, skLs)
+    | (! RAdoptAnswered(caseStrict, endH, cellHs))
+    )
+  )
+  |
+  (
+    new skLf: key; new skHf: key;
+    new cellLf: channel; new cellHf: channel;
+    new s0Lf: stamp; new s0Hf: stamp;
+    (
+      out(cellLf, (s0Lf, aPending, cNone)) | out(cellHf, (s0Hf, aPending, cNone))
+    | Endpoint(caseFull, endL, cellLf, skLf, skHf)
+    | Endpoint(caseFull, endH, cellHf, skHf, skLf)
+    | (! RAdoptAnswered(caseFull, endH, cellHf))
+    | (! DeadlinePending(cellLf)) | (! DeadlineAnsweredL(cellLf))
+    | (! DeadlinePending(cellHf)) | (! DeadlineAnsweredH(cellHf))
+    )
+  )
+  |
+  (
+    new skLn: key; new skHn: key;
+    new cellLn: channel; new cellHn: channel;
+    new s0Ln: stamp; new s0Hn: stamp;
+    (
+      out(cellLn, (s0Ln, aPending, cNone)) | out(cellHn, (s0Hn, aPending, cNone))
+    | Endpoint(caseNoDecider, endL, cellLn, skLn, skHn)
+    | Endpoint(caseNoDecider, endH, cellHn, skHn, skLn)
+    | (! RAdoptAnswered(caseNoDecider, endL, cellLn))
+    | (! RAdoptAnswered(caseNoDecider, endH, cellHn))
+    )
+  )

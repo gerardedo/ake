@@ -1,0 +1,204 @@
+(* expect: true true false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* The Envelope of SPEC section 9: a handshake and one record, with the
+   initiator's signature made over both. The two envelope roles below mirror
+   Initiator and Accept4 of ake.pvl and differ from them in three places: the
+   application info carries the envelope prefix, the transcript hash covers
+   the commitment alone under its own label, and the signature covers the
+   commitment, the nonce and digests of the associated data and of the
+   ciphertext under its own label. The checker compares the shared roles with those of
+   envelopesecret.pv and envelopecross.pv, allowing the one ciphertext
+   selection step below. Both of those models retain real symbolic AEAD.
+
+   This origin-only model gives the attacker the recipient's complete
+   identity and prekey secrets. The sender discloses its independent X25519
+   scalar, ephemeral scalar, encapsulation coins and record nonce. The
+   attacker knows the public payload, AAD and handshake fields and can
+   compute the honest ciphertext from these encryption inputs. It supplies
+   c1, which may also be any other ciphertext. The sender signs the exact
+   selected content before recording EnvelopeSealed. Thus every honest
+   ciphertext trace is included, alongside chosen-ciphertext signing traces.
+   One sender signing seed, selected by the adversary, is revealed before any signing. EnvelopeConsumed is the successful
+   one-use path after verification and before record opening. *)
+
+(* BEGIN ENVELOPE ROLES *)
+const tETH, tESIG, tEnvApp, adEnv: bitstring.
+
+(* Arguments: A's Montgomery key, A's identity key, the recipient's identity
+   key, both ids, the context, the ephemeral key, the KEM ciphertext, the
+   signed prekey, the one-time prekey, the ML-KEM key, the caller's
+   application info, the nonce, the caller's associated data, the
+   ciphertext and full handshake commitment (including SPKID and OTKID).
+   EnvelopeConsumed marks the one successful take before record opening. *)
+event EnvelopeSealed(G, pkey, pkey, bitstring, bitstring, bitstring, G, kemct,
+                     G, G, kempk, bitstring, nonce, bitstring, bitstring, bitstring).
+event EnvelopeConsumed(G, pkey, pkey, bitstring, bitstring, bitstring, G,
+                       kemct, G, G, kempk, bitstring, nonce, bitstring,
+                       bitstring, bitstring).
+event EnvelopeOpened(G, bitstring).
+
+(* app and ad are the caller's application info and associated data. Both
+   are public and come from the network. *)
+let EnvelopeSender(ikA: identity, idS: bitstring, pkR: pkey,
+                   payload: bitstring) =
+  in(c, (idR: bitstring, ctx: bitstring, ts: bitstring, spkpub: G,
+         spksig: bitstring, app: bitstring, ad: bitstring));
+  if verify(spksig, (tSPK, suite, ctx, idR, pkR, ts, spkpub), pkR) = true then
+  let mR = xPublic(pkR) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idR, pkR, ts, spkpub))) in
+  in(c, (otkid: bitstring, otkpub: G, mlpk: kempk, otksig: bitstring));
+  if verify(otksig, (tOTK, suite, ctx, idR, pkR, ts, spkid, spkpub, otkid,
+                     otkpub, mlpk), pkR) = true then
+  new ek[]: exponent;
+  new r[]: bitstring;
+  let ekpub = exp(g, ek) in
+  let ct = kemenc(mlpk, r) in
+  let ss = kemss(r, mlpk) in
+  let eapp = (tEnvApp, app) in
+  let ead = (adEnv, ad) in
+  let hc = (tHC, suite, ctx, eapp, idS, idR, publicOf(ikA), pkR, spkid, spkpub,
+            otkid, otkpub, mlpk, ekpub, ct) in
+  let th = sha((tETH, hc)) in
+  let ikm = (exp(spkpub, xSecret(ikA)), exp(mR, ek), exp(spkpub, ek),
+             exp(otkpub, ek), ss) in
+  let sk = hkdf(ikm, (tKDF, suite, ctx, eapp, th)) in
+  let i2r = kdfexpand(sk, tI2R) in
+  new n1[]: nonce;
+  out(c, (xSecret(ikA), ek, r, n1));
+  in(c, c1: bitstring);
+  let initsig = sign((tESIG, hc, n1, sha(ead), sha(c1)), ikA) in
+  event EnvelopeSealed(exp(g, xSecret(ikA)), publicOf(ikA), pkR, idS, idR, ctx, ekpub, ct,
+                       spkpub, otkpub, mlpk, app, n1, ad, c1, hc);
+  out(c, (publicOf(ikA), idS, idR, ekpub, ct, spkid, otkid, initsig, n1, c1, app)).
+
+(* The recipient's expected application info and its associated data come
+   from the network, which lets the attacker choose them. *)
+let EnvelopeAccept(ikR: identity, idR: bitstring, ctx: bitstring,
+                   ts: bitstring, spk: exponent, otk: exponent, mlsk: kemsk,
+                   myotkid: bitstring, idAhon: bitstring, pkAhon: pkey) =
+  in(c, (rawA: pkey, idS: bitstring, recipient: bitstring, ekA: G, ct: kemct,
+         spkid: bitstring, otkid: bitstring, initsig: bitstring, n1: nonce,
+         c1: bitstring, app: bitstring, ad: bitstring));
+  if recipient = idR then
+  if idS = idAhon then
+  if rawA = pkAhon then
+  if otkid = myotkid then
+  let spkpub = exp(g, spk) in
+  let expectedSPKID = sha((tSPKID, (tSPK, suite, ctx, idR, publicOf(ikR), ts, spkpub))) in
+  if spkid = expectedSPKID then
+  let otkpub = exp(g, otk) in
+  let mlpk = kempkof(mlsk) in
+  let eapp = (tEnvApp, app) in
+  let ead = (adEnv, ad) in
+  let hc = (tHC, suite, ctx, eapp, idS, idR, rawA, publicOf(ikR), spkid, spkpub,
+            otkid, otkpub, mlpk, ekA, ct) in
+  if verify(initsig, (tESIG, hc, n1, sha(ead), sha(c1)), rawA) = true then
+  let mA = xPublic(rawA) in
+  event EnvelopeConsumed(mA, rawA, publicOf(ikR), idS, idR, ctx, ekA, ct, spkpub,
+                         otkpub, mlpk, app, n1, ad, c1, hc);
+  let ss = kemss(kemdec(mlsk, ct), mlpk) in
+  let th = sha((tETH, hc)) in
+  let ikm = (exp(mA, spk), exp(ekA, xSecret(ikR)), exp(ekA, spk),
+             exp(ekA, otk), ss) in
+  let sk = hkdf(ikm, (tKDF, suite, ctx, eapp, th)) in
+  let i2r = kdfexpand(sk, tI2R) in
+  let m = adec(i2r, n1, (th, ead), c1) in
+  event EnvelopeOpened(mA, m).
+(* END ENVELOPE ROLES *)
+
+free idA, idC: bitstring.
+event SenderMLDisclosed(pkey).
+event SenderEdDisclosed(pkey).
+
+(* 1. A recipient consumes a one-time prekey for an envelope only if A sealed
+   that signed content for that recipient: the same handshake, application
+   info, nonce, associated data and ciphertext. *)
+query mA: G, rawA: pkey, pkR: pkey, a: bitstring, b: bitstring,
+      ctx: bitstring, ek: G, ct: kemct, spk: G, otk: G, mk: kempk,
+      app: bitstring, n: nonce, ad: bitstring, cph: bitstring, hc: bitstring;
+  event(EnvelopeConsumed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk, app,
+                         n, ad, cph, hc))
+  ==> event(EnvelopeSealed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk,
+                           app, n, ad, cph, hc)).
+
+(* 2. Each consumption has a sealing of its own: one envelope does not have
+   two one-time prekeys consumed. *)
+query mA: G, rawA: pkey, pkR: pkey, a: bitstring, b: bitstring,
+      ctx: bitstring, ek: G, ct: kemct, spk: G, otk: G, mk: kempk,
+      app: bitstring, n: nonce, ad: bitstring, cph: bitstring, hc: bitstring;
+  inj-event(EnvelopeConsumed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk,
+                             app, n, ad, cph, hc))
+  ==> inj-event(EnvelopeSealed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk,
+                               mk, app, n, ad, cph, hc)).
+
+(* Each guard requires actual consumption in the specified single-component
+   disclosure branch, as well as the matching sender signing event. *)
+query mA: G, rawA: pkey, pkR: pkey, a: bitstring, b: bitstring,
+      ctx: bitstring, ek: G, ct: kemct, spk: G, otk: G, mk: kempk,
+      app: bitstring, n: nonce, ad: bitstring, cph: bitstring, hc: bitstring;
+  event(SenderMLDisclosed(rawA)) && event(EnvelopeConsumed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk, app,
+                         n, ad, cph, hc))
+      && event(EnvelopeSealed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk,
+                              app, n, ad, cph, hc)).
+
+query mA: G, rawA: pkey, pkR: pkey, a: bitstring, b: bitstring,
+      ctx: bitstring, ek: G, ct: kemct, spk: G, otk: G, mk: kempk,
+      app: bitstring, n: nonce, ad: bitstring, cph: bitstring, hc: bitstring;
+  event(SenderEdDisclosed(rawA)) && event(EnvelopeConsumed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk, app,
+                         n, ad, cph, hc))
+      && event(EnvelopeSealed(mA, rawA, pkR, a, b, ctx, ek, ct, spk, otk, mk,
+                              app, n, ad, cph, hc)).
+
+(* The recipient publishes one signed prekey and a pool of one-time prekeys,
+   as Responder of ake.pvl does, and publishes the secret of each. *)
+let EnvelopeRecipient(ikR: identity, idR: bitstring, idAhon: bitstring,
+                      pkAhon: pkey) =
+  in(c, ctx: bitstring);
+  new spk[]: exponent;
+  new ts[]: bitstring;
+  let spkpub = exp(g, spk) in
+  let spksig = sign((tSPK, suite, ctx, idR, publicOf(ikR), ts, spkpub), ikR) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idR, publicOf(ikR), ts, spkpub))) in
+  out(c, (idR, ctx, ts, spkpub, spksig));
+  (
+    out(c, spk)
+  | ! (
+      new otk[]: exponent;
+      new mlsk[]: kemsk;
+      new otkid[]: bitstring;
+      let otkpub = exp(g, otk) in
+      let mlpk = kempkof(mlsk) in
+      let otksig = sign((tOTK, suite, ctx, idR, publicOf(ikR), ts, spkid, spkpub, otkid,
+                         otkpub, mlpk), ikR) in
+      out(c, (otkid, otkpub, mlpk, otksig));
+      (
+        out(c, (otk, mlsk))
+      | EnvelopeAccept(ikR, idR, ctx, ts, spk, otk, mlsk, otkid, idAhon,
+                       pkAhon)
+      )
+    )
+  ).
+
+let OriginExperiment(ikA: identity) =
+  new mlC: mlsecret; new edC: edsecret; new xC: exponent;
+  let ikC = privateIdentity(mlC, edC, xC) in
+  let pkA = publicOf(ikA) in
+  let pkC = publicOf(ikC) in
+  out(c, (pkA, pkC));
+  (
+    (! in(c, peer: pkey); EnvelopeSender(ikA, idA, peer, pubPayload))
+  | (! in(c, peer: pkey); Initiator(ikA, idA, peer, pubPayload))
+  | (! EnvelopeRecipient(ikC, idC, idA, pkA))
+  | out(c, ikC)
+  ).
+
+process
+  in(c, leakML: bool);
+  new mlA[leakML]: mlsecret; new edA[leakML]: edsecret; new xA[leakML]: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  if leakML = true then (
+    out(c, mlA); event SenderMLDisclosed(publicOf(ikA)); OriginExperiment(ikA)
+  ) else (
+    out(c, edA); event SenderEdDisclosed(publicOf(ikA)); OriginExperiment(ikA)
+  )

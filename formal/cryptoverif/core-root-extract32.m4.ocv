@@ -1,0 +1,9 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+proof {
+  crypto root_inner32 **;
+  crypto root_outer48 **;
+  simplify;
+  success
+}
+define(`PROVE_ROOT_EXTRACT32')dnl
+include(`assumptions/root-extract32.ocvl')

@@ -1,0 +1,163 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* Content-origin correspondences. Each run reveals both X25519 identity
+   scalars and the signing seed for the component outside the reduction.
+   The standalone bundle verifier may succeed before any OTK exists.
+   Concurrent deliveries may all verify before one successful take. *)
+proof {
+ifdef(`ED_ROUTE',`  crypto uf_cma(EdSign) initiator_ed;
+  crypto uf_cma(EdSign) responder_ed;',`  crypto uf_cma(MLSign) initiator_ml;
+  crypto uf_cma(MLSign) responder_ml;')
+  success
+}
+
+include(`assumptions/hybrid-identity.ocvl')
+
+type party_t [bounded].
+type context_t [bounded].
+type app_t [bounded].
+type timestamp_t [fixed].
+type spk_id_t [fixed].
+type otk_id_t [fixed].
+type kem_seed_t [fixed,large].
+type kem_pk_t [bounded,large].
+type kem_ct_t [bounded].
+fun KEMPublic(kem_seed_t): kem_pk_t.
+proba PKEMKeyCollision.
+collision seed <-R kem_seed_t; forall candidate: kem_pk_t;
+  return(KEMPublic(seed) = candidate) <=(PKEMKeyCollision)=> return(false)
+  if candidate independent-of seed.
+
+(* Each constructor fixes the SPEC domain label and suite. The SPK locator
+   is a public, possibly colliding function of the full signed input. *)
+type spk_fields_t [bounded].
+type otk_fields_t [bounded].
+type hc_fields_t [bounded].
+fun SPKInput(spk_fields_t): signed_input_t [data].
+fun OTKInput(otk_fields_t): signed_input_t [data].
+fun HCInput(hc_fields_t): signed_input_t [data].
+equation forall s: spk_fields_t, o: otk_fields_t; SPKInput(s) <> OTKInput(o).
+equation forall s: spk_fields_t, h: hc_fields_t; SPKInput(s) <> HCInput(h).
+equation forall o: otk_fields_t, h: hc_fields_t; OTKInput(o) <> HCInput(h).
+
+fun SPK(context_t, party_t, identity_public_t, timestamp_t, x_pk_t): spk_fields_t [data].
+fun SPKID(signed_input_t): spk_id_t.
+fun OTK(context_t, party_t, identity_public_t, timestamp_t, spk_id_t,
+  x_pk_t, otk_id_t, x_pk_t, kem_pk_t): otk_fields_t [data].
+fun HC(context_t, app_t, party_t, party_t, identity_public_t, identity_public_t,
+  spk_id_t, x_pk_t, otk_id_t, x_pk_t, kem_pk_t, x_pk_t, kem_ct_t): hc_fields_t [data].
+
+type request_t [bounded].
+fun Initial(identity_public_t, signed_input_t, signature_t): request_t [data].
+const Failure: request_t.
+type bundle_t [bounded].
+fun Bundle(timestamp_t, x_pk_t, signature_t, otk_id_t, x_pk_t, kem_pk_t, signature_t): bundle_t [data].
+
+event PublishedSPK(identity_public_t, signed_input_t).
+event PublishedOTK(identity_public_t, signed_input_t).
+event VerifiedSPK(identity_public_t, signed_input_t).
+event VerifiedOTK(identity_public_t, signed_input_t).
+event Started(identity_public_t, identity_public_t, signed_input_t).
+event PreTakeVerified(identity_public_t, identity_public_t, signed_input_t).
+event Taken(identity_public_t, identity_public_t, signed_input_t).
+
+query forall p: identity_public_t, m: signed_input_t;
+  event(VerifiedSPK(p,m)) ==> event(PublishedSPK(p,m)).
+query forall p: identity_public_t, m: signed_input_t;
+  event(VerifiedOTK(p,m)) ==> event(PublishedOTK(p,m)).
+query forall a: identity_public_t, b: identity_public_t, m: signed_input_t;
+  event(PreTakeVerified(a,b,m)) ==> event(Started(a,b,m)).
+query forall a: identity_public_t, b: identity_public_t, m: signed_input_t;
+  inj-event(Taken(a,b,m)) ==> inj-event(Started(a,b,m)) && event(PreTakeVerified(a,b,m)).
+
+table TrustedA(party_t, identity_public_t).
+table TrustedB(party_t, identity_public_t).
+table VerifiedRequests(kem_pk_t, identity_public_t, identity_public_t, signed_input_t).
+param NA, NB, NEpochs, NOTKs, NStarts, NBundleChecks, NOTKChecks, NDeliveries.
+
+process
+  (foreach bundle_check <= NBundleChecks do
+    VerifyBundle(id_b:party_t, b:identity_public_t, ctx:context_t,
+      ts:timestamp_t, spk:x_pk_t, ssig:signature_t) :=
+      get TrustedB(=id_b,=b) in
+      let sm = SPKInput(SPK(ctx,id_b,b,ts,spk)) in
+      if CompositeCheck(sm,b,ssig) then (
+        event VerifiedSPK(b,sm);
+        return(true);
+        foreach otk_check <= NOTKChecks do
+          VerifyOTK(oid:otk_id_t, otk:x_pk_t, kem:kem_pk_t, osig:signature_t) :=
+            let om = OTKInput(OTK(ctx,id_b,b,ts,SPKID(sm),spk,oid,otk,kem)) in
+            if CompositeCheck(om,b,osig) then (
+              event VerifiedOTK(b,om);
+              return(true)
+            ) else return(false)
+      ) else return(false)
+  ) |
+  (foreach ai <= NA do
+    SetupA(id_a:party_t) :=
+      initiator_ml <-R ml_seed_t;
+      initiator_ed <-R ed_seed_t;
+      initiator_x <-R x_seed_t;
+      let a = Identity(MLPublic(initiator_ml),EdPublic(initiator_ed),XPublic(initiator_x)) in
+      insert TrustedA(id_a,a);
+      return((a, initiator_x, ifdef(`ED_ROUTE',`initiator_ml',`initiator_ed')));
+      foreach i <= NStarts do
+        Initiate(id_b:party_t, b:identity_public_t, ctx:context_t, app:app_t,
+          bundle:bundle_t, eph:x_pk_t, ct:kem_ct_t) :=
+          let Bundle(ts, spk, ssig, oid, otk, kem, osig) = bundle in
+          let sm = SPKInput(SPK(ctx,id_b,b,ts,spk)) in
+          let sid = SPKID(sm) in
+          let om = OTKInput(OTK(ctx,id_b,b,ts,sid,spk,oid,otk,kem)) in
+          if CompositeCheck(sm,b,ssig) && CompositeCheck(om,b,osig) then (
+            let m = HCInput(HC(ctx,app,id_a,id_b,a,b,sid,spk,oid,otk,kem,eph,ct)) in
+            let sig = CompositeSign(m,MLPrivate(initiator_ml),EdPrivate(initiator_ed)) in
+            event Started(a,b,m);
+            return(Initial(a,m,sig))
+          ) else return(Failure)
+  ) |
+  (foreach bi <= NB do
+    SetupB(id_b:party_t) :=
+      responder_ml <-R ml_seed_t;
+      responder_ed <-R ed_seed_t;
+      responder_x <-R x_seed_t;
+      let b = Identity(MLPublic(responder_ml),EdPublic(responder_ed),XPublic(responder_x)) in
+      insert TrustedB(id_b,b);
+      return((b, responder_x, ifdef(`ED_ROUTE',`responder_ml',`responder_ed')));
+      foreach epoch <= NEpochs do
+        PublishEpoch(ctx:context_t, ts:timestamp_t) :=
+          spk_secret <-R x_seed_t;
+          let spk = XPublic(spk_secret) in
+          let sm = SPKInput(SPK(ctx,id_b,b,ts,spk)) in
+          let sid = SPKID(sm) in
+          let ssig = CompositeSign(sm,MLPrivate(responder_ml),EdPrivate(responder_ed)) in
+          event PublishedSPK(b,sm);
+          return((spk,ssig));
+          foreach j <= NOTKs do
+            PublishOTK(oid:otk_id_t) :=
+              otk_secret <-R x_seed_t;
+              kem_seed <-R kem_seed_t;
+              let otk = XPublic(otk_secret) in
+              let kem = KEMPublic(kem_seed) in
+              let om = OTKInput(OTK(ctx,id_b,b,ts,sid,spk,oid,otk,kem)) in
+              let osig = CompositeSign(om,MLPrivate(responder_ml),EdPrivate(responder_ed)) in
+              event PublishedOTK(b,om);
+              return(Bundle(ts,spk,ssig,oid,otk,kem,osig));
+              (
+                (foreach delivery <= NDeliveries do
+                  VerifyDelivery(req:request_t) :=
+                    let Initial(a,m,sig) = req in
+                    let HCInput(HC(=ctx,app,id_a,=id_b,=a,=b,=sid,=spk,=oid,=otk,=kem,eph,ct)) = m in
+                    get TrustedA(=id_a,=a) in
+                    if CompositeCheck(m,a,sig) then (
+                      event PreTakeVerified(a,b,m);
+                      insert VerifiedRequests(kem,a,b,m);
+                      return(true)
+                    ) else return(false)
+                ) |
+                (* One successful linearization for this published OTK. The
+                   scheduler chooses among the deliveries that verified. *)
+                Take(a:identity_public_t, m:signed_input_t) :=
+                  get VerifiedRequests(=kem,=a,=b,=m) in
+                  event Taken(a,b,m);
+                  return(true)
+              )
+  )

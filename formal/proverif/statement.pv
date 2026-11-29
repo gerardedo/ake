@@ -1,0 +1,105 @@
+(* expect: true true false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Bounded symbolic model of one certified statement key at two XMSS
+   positions. It abstracts the Merkle authentication path to the public
+   verification key of each selected leaf. The first position is signed and
+   then every reusable signing secret plus the evolved XMSS state is leaked.
+   The old-position correspondence must still hold; the next position is
+   deliberately forgeable after that compromise. *)
+
+type xstate.
+type xsecret.
+type xpublic.
+
+fun mlpub(mlsecret): mlpublic.
+fun edpub(edsecret): edpublic.
+fun mlsign(bitstring, mlsecret): bitstring.
+fun edsign(bitstring, edsecret): bitstring.
+reduc forall m: bitstring, sk: mlsecret;
+  mlcheck(m, mlpub(sk), mlsign(m, sk)) = true.
+reduc forall m: bitstring, sk: edsecret;
+  edcheck(m, edpub(sk), edsign(m, sk)) = true.
+
+fun xnext(xstate): xstate.
+fun xleaf(xstate): xsecret.
+fun xpub(xsecret): xpublic.
+fun xsign(bitstring, xsecret): bitstring.
+reduc forall m: bitstring, sk: xsecret;
+  xcheck(m, xpub(sk), xsign(m, sk)) = true.
+
+fun certbody(bitstring, mlpublic, edpublic, xpublic, xpublic): bitstring.
+fun keyid(bitstring): bitstring.
+fun stmtinput(bitstring, bitstring, bitstring, bitstring): bitstring.
+fun digest(bitstring): bitstring.
+
+const certLabel, statementLabel, ordinary, index0, index1: bitstring.
+free honestStatement: bitstring [private].
+
+event CertificateIssued(bitstring).
+event CertificateAccepted(bitstring).
+event StatementSigned(bitstring, bitstring, bitstring).
+event StatementAccepted(bitstring, bitstring, bitstring).
+
+query body: bitstring;
+  event(CertificateAccepted(body)) ==> event(CertificateIssued(body)).
+query kid: bitstring, m: bitstring;
+  event(StatementAccepted(kid, index0, m))
+  ==> event(StatementSigned(kid, index0, m)).
+(* Reachability: compromise of the evolved state permits the current and
+   future position, but not the erased position above. *)
+query kid: bitstring, m: bitstring; event(StatementAccepted(kid, index1, m)).
+query kid: bitstring; event(StatementAccepted(kid, index0, honestStatement)).
+query body: bitstring; event(CertificateAccepted(body)).
+
+process
+  new identityML: mlsecret;
+  new identityEd: edsecret;
+  new statementML: mlsecret;
+  new statementEd: edsecret;
+  new state0: xstate;
+  let state1 = xnext(state0) in
+  let public0 = xpub(xleaf(state0)) in
+  let public1 = xpub(xleaf(state1)) in
+  let body = certbody(certLabel, mlpub(statementML), edpub(statementEd),
+                      public0, public1) in
+  let kid = keyid(body) in
+  let certML = mlsign(body, identityML) in
+  let certEd = edsign(body, identityEd) in
+  event CertificateIssued(body);
+  let input0 = stmtinput(statementLabel, kid, index0,
+                         digest(honestStatement)) in
+  let sigML0 = mlsign(input0, statementML) in
+  let sigEd0 = edsign(input0, statementEd) in
+  let sigX0 = xsign(input0, xleaf(state0)) in
+  event StatementSigned(kid, index0, honestStatement);
+  out(c, (mlpub(identityML), edpub(identityEd), body, certML, certEd,
+          kid, mlpub(statementML), edpub(statementEd), public0, public1,
+          honestStatement, sigML0, sigEd0, sigX0));
+  (* One identity component and every reusable statement-signing component
+     are compromised. The surviving identity component still protects the
+     certificate and the erased state0 still protects old position zero. *)
+  out(c, (identityML, statementML, statementEd, state1));
+  (
+    ! in(c, (candidateBody: bitstring, candidateML: bitstring,
+             candidateEd: bitstring));
+      if mlcheck(candidateBody, mlpub(identityML), candidateML) = true then
+      if edcheck(candidateBody, edpub(identityEd), candidateEd) = true then
+      event CertificateAccepted(candidateBody)
+  |
+    ! in(c, (m0: bitstring, sML0: bitstring, sEd0: bitstring,
+             sX0: bitstring));
+      let i0 = stmtinput(statementLabel, kid, index0, digest(m0)) in
+      if mlcheck(i0, mlpub(statementML), sML0) = true then
+      if edcheck(i0, edpub(statementEd), sEd0) = true then
+      if xcheck(i0, public0, sX0) = true then
+      event StatementAccepted(kid, index0, m0)
+  |
+    ! in(c, (m1: bitstring, sML1: bitstring, sEd1: bitstring,
+             sX1: bitstring));
+      let i1 = stmtinput(statementLabel, kid, index1, digest(m1)) in
+      if mlcheck(i1, mlpub(statementML), sML1) = true then
+      if edcheck(i1, edpub(statementEd), sEd1) = true then
+      if xcheck(i1, public1, sX1) = true then
+      event StatementAccepted(kid, index1, m1)
+  )

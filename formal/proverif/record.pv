@@ -1,0 +1,194 @@
+(* expect: true true true true true true true false false false false false false false false true *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Symbolic checks for the record layer's directional/epoch domains and
+   erased-chain past-message secrecy. Replay-window and state-machine behavior
+   remain covered by Go reference fuzzing because ProVerif tables are monotonic
+   and do not model destructive replay-window updates faithfully. *)
+
+const recI2R, recR2I, recEpoch0, recEpoch1, recSeq0, recSeq1: bitstring.
+const recAttempt1: bitstring.
+fun recroot(bitstring): key [private].
+fun recrekeychain(key): key.
+fun recrekeyroot(key, key, bitstring): key.
+fun recrekeynext(key, key, bitstring): key.
+fun recconfirm(key, bitstring, bitstring, bitstring): bitstring.
+fun reckey(key, bitstring, bitstring): key.
+fun recmsg(key): key.
+fun recnext(key): key.
+
+free recordFirst, recordSecond, recordReply, recordEpochOne: bitstring [private].
+free recordFreshOnly, recordOldOnly, recordBoth: bitstring [private].
+const recCaseFreshOnly, recCaseOldOnly, recCaseBoth: bitstring.
+event RecordSent(bitstring, bitstring, bitstring, bitstring).
+event RecordOpened(bitstring, bitstring, bitstring, bitstring).
+event RekeyRecordOpened(bitstring, bitstring).
+event MatchingRekeyConfirmed(bitstring).
+event CrossedRekeyConfirmed(bitstring, bitstring).
+
+query attacker(recordFirst).
+query attacker(recordSecond).
+query attacker(recordEpochOne).
+query d: bitstring, e: bitstring, s: bitstring, m: bitstring;
+  event(RecordOpened(d, e, s, m)) ==> event(RecordSent(d, e, s, m)).
+query m: bitstring;
+  event(RecordOpened(recR2I, recEpoch0, recSeq0, m))
+  ==> event(RecordSent(recR2I, recEpoch0, recSeq0, m)).
+
+(* The chained next epoch stays secret if either the old rekey-chain secret or
+   the fresh handshake root stays hidden, and fails closed only when both are
+   revealed. *)
+query attacker(recordFreshOnly).
+query attacker(recordOldOnly).
+query attacker(recordBoth).
+
+(* Reachability guards for both directions and the later epoch. *)
+query event(RecordOpened(recI2R, recEpoch0, recSeq0, recordFirst)).
+query event(RecordOpened(recR2I, recEpoch0, recSeq0, recordReply)).
+query event(RecordOpened(recI2R, recEpoch1, recSeq0, recordEpochOne)).
+query event(RekeyRecordOpened(recCaseFreshOnly, recordFreshOnly)).
+query event(RekeyRecordOpened(recCaseOldOnly, recordOldOnly)).
+query event(RekeyRecordOpened(recCaseBoth, recordBoth)).
+query t: bitstring; event(MatchingRekeyConfirmed(t)).
+query t: bitstring; event(CrossedRekeyConfirmed(t, t)).
+
+process
+  new seed: bitstring;
+  let root = recroot(seed) in
+  let rekey = recrekeychain(root) in
+  new freshSeed: bitstring;
+  let freshRoot = recroot(freshSeed) in
+  let nextRoot = recrekeyroot(rekey, freshRoot, recEpoch1) in
+  let nextRekey = recrekeynext(rekey, freshRoot, recEpoch1) in
+  let confirmation = recconfirm(nextRoot, recEpoch1, recAttempt1, recI2R) in
+  let responderConfirmation = recconfirm(nextRoot, recEpoch1, recAttempt1, recR2I) in
+  event MatchingRekeyConfirmed(confirmation);
+  new crossedFreshSeed: bitstring;
+  let crossedFreshRoot = recroot(crossedFreshSeed) in
+  let crossedRoot = recrekeyroot(rekey, crossedFreshRoot, recEpoch1) in
+  (* The crossed attempt carries the same attempt number: the confirmations
+     must differ by root alone. *)
+  let crossedConfirmation = recconfirm(crossedRoot, recEpoch1, recAttempt1, recI2R) in
+  event CrossedRekeyConfirmed(confirmation, crossedConfirmation);
+  let i0 = reckey(root, recI2R, recEpoch0) in
+  let r0 = reckey(root, recR2I, recEpoch0) in
+  let i1 = reckey(nextRoot, recI2R, recEpoch1) in
+  let r1 = reckey(nextRoot, recR2I, recEpoch1) in
+  (* Every record carries a fresh IV, drawn by the sender and sent with it;
+     the header is the associated data. *)
+  new iv0: nonce;
+  new iv1: nonce;
+  new ivr: nonce;
+  new ive: nonce;
+  let c0 = aenc(recmsg(i0), iv0, (recI2R, recEpoch0, recSeq0), recordFirst) in
+  let i0next = recnext(i0) in
+  let c1 = aenc(recmsg(i0next), iv1, (recI2R, recEpoch0, recSeq1), recordSecond) in
+  let cr = aenc(recmsg(r0), ivr, (recR2I, recEpoch0, recSeq0), recordReply) in
+  let ce = aenc(recmsg(i1), ive, (recI2R, recEpoch1, recSeq0), recordEpochOne) in
+  event RecordSent(recI2R, recEpoch0, recSeq0, recordFirst);
+  event RecordSent(recI2R, recEpoch0, recSeq1, recordSecond);
+  event RecordSent(recR2I, recEpoch0, recSeq0, recordReply);
+  event RecordSent(recI2R, recEpoch1, recSeq0, recordEpochOne);
+  out(c, ((recI2R, recEpoch0, recSeq0), iv0, c0,
+          (recI2R, recEpoch0, recSeq1), iv1, c1,
+          (recR2I, recEpoch0, recSeq0), ivr, cr,
+          (recI2R, recEpoch1, recSeq0), ive, ce,
+          recnext(i0next), nextRekey, confirmation, responderConfirmation));
+  (
+    ! in(c, (d: bitstring, e: bitstring, s: bitstring, n: nonce, x: bitstring));
+      if d = recI2R then
+      if e = recEpoch0 then
+      if s = recSeq0 then
+      let m = adec(recmsg(i0), n, (d, e, s), x) in
+      event RecordOpened(d, e, s, m)
+  |
+    ! in(c, (d1: bitstring, e1: bitstring, s1: bitstring, n1: nonce, x1: bitstring));
+      if d1 = recI2R then
+      if e1 = recEpoch0 then
+      if s1 = recSeq1 then
+      let m1 = adec(recmsg(i0next), n1, (d1, e1, s1), x1) in
+      event RecordOpened(d1, e1, s1, m1)
+  |
+    ! in(c, (d2: bitstring, e2: bitstring, s2: bitstring, n2: nonce, x2: bitstring));
+      if d2 = recR2I then
+      if e2 = recEpoch0 then
+      let m2 = adec(recmsg(r0), n2, (d2, e2, s2), x2) in
+      event RecordOpened(d2, e2, s2, m2)
+  |
+    ! in(c, (d3: bitstring, e3: bitstring, s3: bitstring, n3: nonce, x3: bitstring));
+      if d3 = recI2R then
+      if e3 = recEpoch1 then
+      let m3 = adec(recmsg(i1), n3, (d3, e3, s3), x3) in
+      event RecordOpened(d3, e3, s3, m3)
+  |
+    (
+      ! in(c, (d4: bitstring, e4: bitstring, s4: bitstring, n4: nonce, x4: bitstring));
+        if d4 = recR2I then
+        if e4 = recEpoch1 then
+        let m4 = adec(recmsg(r1), n4, (d4, e4, s4), x4) in
+        event RecordOpened(d4, e4, s4, m4)
+    )
+  |
+    (
+      new oldSeedF: bitstring;
+      let oldRootF = recroot(oldSeedF) in
+      let oldRekeyF = recrekeychain(oldRootF) in
+      new freshSeedF: bitstring;
+      let freshRootF = recroot(freshSeedF) in
+      let nextRootF = recrekeyroot(oldRekeyF, freshRootF, recEpoch1) in
+      let chainF = reckey(nextRootF, recI2R, recEpoch1) in
+      new ivF: nonce;
+      let cipherF = aenc(recmsg(chainF), ivF,
+                         (recI2R, recEpoch1, recSeq0), recordFreshOnly) in
+      (
+        out(c, (ivF, cipherF)); out(c, freshRootF)
+      |
+        ! in(c, (nf: nonce, xf: bitstring));
+          let mf = adec(recmsg(chainF), nf,
+                        (recI2R, recEpoch1, recSeq0), xf) in
+          event RekeyRecordOpened(recCaseFreshOnly, mf)
+      )
+    )
+  |
+    (
+      new oldSeedO: bitstring;
+      let oldRootO = recroot(oldSeedO) in
+      let oldRekeyO = recrekeychain(oldRootO) in
+      new freshSeedO: bitstring;
+      let freshRootO = recroot(freshSeedO) in
+      let nextRootO = recrekeyroot(oldRekeyO, freshRootO, recEpoch1) in
+      let chainO = reckey(nextRootO, recI2R, recEpoch1) in
+      new ivO: nonce;
+      let cipherO = aenc(recmsg(chainO), ivO,
+                         (recI2R, recEpoch1, recSeq0), recordOldOnly) in
+      (
+        out(c, (ivO, cipherO)); out(c, oldRekeyO)
+      |
+        ! in(c, (no: nonce, xo: bitstring));
+          let mo = adec(recmsg(chainO), no,
+                        (recI2R, recEpoch1, recSeq0), xo) in
+          event RekeyRecordOpened(recCaseOldOnly, mo)
+      )
+    )
+  |
+    (
+      new oldSeedB: bitstring;
+      let oldRootB = recroot(oldSeedB) in
+      let oldRekeyB = recrekeychain(oldRootB) in
+      new freshSeedB: bitstring;
+      let freshRootB = recroot(freshSeedB) in
+      let nextRootB = recrekeyroot(oldRekeyB, freshRootB, recEpoch1) in
+      let chainB = reckey(nextRootB, recI2R, recEpoch1) in
+      new ivB: nonce;
+      let cipherB = aenc(recmsg(chainB), ivB,
+                         (recI2R, recEpoch1, recSeq0), recordBoth) in
+      (
+        out(c, (ivB, cipherB)); out(c, oldRekeyB); out(c, freshRootB)
+      |
+        ! in(c, (nb: nonce, xb: bitstring));
+          let mb = adec(recmsg(chainB), nb,
+                        (recI2R, recEpoch1, recSeq0), xb) in
+          event RekeyRecordOpened(recCaseBoth, mb)
+      )
+    )
+  )

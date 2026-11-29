@@ -1,0 +1,50 @@
+(* expect: false true false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* A single restored period-zero state is given to two copies of the signing
+   transaction. Both copies sign and commit a different statement at the same
+   position. The injective state-use query is therefore expected to fail,
+   while ordinary origin still holds. *)
+
+type xstate.
+type xsecret.
+type xpublic.
+fun xleaf(xstate): xsecret.
+fun xpub(xsecret): xpublic.
+fun xsign(bitstring, xsecret): bitstring.
+reduc forall m: bitstring, sk: xsecret;
+  xcheck(m, xpub(sk), xsign(m, sk)) = true.
+
+free firstStatement, secondStatement: bitstring [private].
+const position0: bitstring.
+event StateProvisioned(xpublic, bitstring).
+event StateUsed(xpublic, bitstring).
+event StatementSigned(xpublic, bitstring, bitstring).
+event StatementAccepted(xpublic, bitstring, bitstring).
+
+query pk: xpublic, pos: bitstring;
+  inj-event(StateUsed(pk, pos)) ==> inj-event(StateProvisioned(pk, pos)).
+query pk: xpublic, pos: bitstring, m: bitstring;
+  event(StatementAccepted(pk, pos, m)) ==> event(StatementSigned(pk, pos, m)).
+query pk: xpublic; event(StatementAccepted(pk, position0, firstStatement)).
+query pk: xpublic; event(StatementAccepted(pk, position0, secondStatement)).
+
+let SignCopy(state: xstate, message: bitstring) =
+  let public = xpub(xleaf(state)) in
+  let signature = xsign(message, xleaf(state)) in
+  event StateUsed(public, position0);
+  event StatementSigned(public, position0, message);
+  out(c, (public, position0, message, signature)).
+
+process
+  new snapshot: xstate;
+  let public = xpub(xleaf(snapshot)) in
+  event StateProvisioned(public, position0);
+  out(c, public);
+  (
+    SignCopy(snapshot, firstStatement)
+  | SignCopy(snapshot, secondStatement)
+  | ! in(c, (=public, =position0, m: bitstring, signature: bitstring));
+      if xcheck(m, public, signature) = true then
+      event StatementAccepted(public, position0, m)
+  )

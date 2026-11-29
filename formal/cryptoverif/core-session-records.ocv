@@ -1,0 +1,207 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Later core-Session record game. One hidden Session root expands to two
+   direction-separated keys. Each direction supports multiple chosen-message
+   seals with random nonces and chosen-ciphertext openings, except that exact
+   challenge tuples are refused. The model proves privacy and peer-key origin
+   for records in both directions. It deliberately has no replay window,
+   ordering, ratchet or Channel state: duplicate core-Session records may open
+   again, as the API specifies.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto prf(ExpandSession) *;
+  crypto int_ctxt(SealSessionRecord) *;
+  simplify;
+  crypto ind_cpa(SealSessionRecord) *;
+  success
+}
+
+type session_root_t [fixed,large].
+type session_id_t [fixed,large].
+type transcript_t [fixed,large].
+type direction_t [fixed].
+const I2RDirection: direction_t.
+const R2IDirection: direction_t.
+equation I2RDirection <> R2IDirection.
+type expand_label_t [fixed].
+const I2RLabel: expand_label_t.
+const R2ILabel: expand_label_t.
+equation I2RLabel <> R2ILabel.
+type record_key_t [fixed,large].
+proba AdvExpandSession.
+expand PRF(
+  session_root_t,
+  expand_label_t,
+  record_key_t,
+  ExpandSession,
+  AdvExpandSession
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type caller_aad_t [bounded].
+type effective_aad_t [bounded].
+fun EffectiveAAD(transcript_t,caller_aad_t): effective_aad_t [data].
+proba AdvSessionRecordCPA.
+proba AdvSessionRecordIntegrity.
+expand AEAD_nonce(
+  record_key_t,
+  plaintext_t,
+  ciphertext_t,
+  effective_aad_t,
+  nonce_t,
+  SealSessionRecord,
+  OpenSessionRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvSessionRecordCPA,
+  AdvSessionRecordIntegrity
+).
+
+type record_t [bounded].
+fun Record(direction_t,nonce_t,ciphertext_t): record_t [data].
+const RecordFailure: record_t.
+type open_result_t [bounded].
+fun OpenSome(plaintext_t): open_result_t [data].
+const OpenNone: open_result_t.
+equation forall plaintext:plaintext_t; OpenSome(plaintext) <> OpenNone.
+
+table Challenges(
+  session_id_t,direction_t,nonce_t,ciphertext_t,caller_aad_t
+).
+event SessionRecordSealed(
+  session_id_t,direction_t,nonce_t,ciphertext_t,caller_aad_t
+).
+event SessionRecordOpened(
+  session_id_t,direction_t,nonce_t,ciphertext_t,caller_aad_t
+).
+
+param NSessions.
+param NSealsPerDirection.
+param NOpensPerDirection.
+
+query secret challenge_bit [cv_bit].
+query forall session:session_id_t, direction:direction_t, nonce:nonce_t,
+  ciphertext:ciphertext_t, aad:caller_aad_t;
+  event(SessionRecordOpened(session,direction,nonce,ciphertext,aad)) ==>
+  event(SessionRecordSealed(session,direction,nonce,ciphertext,aad)).
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  foreach session <= NSessions do
+    SetupSession(transcript:transcript_t) :=
+      session_id <-R session_id_t;
+      root <-R session_root_t;
+      let i2r_key = ExpandSession(root,I2RLabel) in
+      let r2i_key = ExpandSession(root,R2ILabel) in
+      return();
+
+      (
+        (foreach seal_i2r <= NSealsPerDirection do
+          SealI2R(
+            m0:plaintext_t,m1:plaintext_t,aad:caller_aad_t
+          ) :=
+            if PlaintextLength(m0) = PlaintextLength(m1) then (
+              nonce <-R nonce_t;
+              let ciphertext = SealSessionRecord(
+                if_fun(challenge_bit,m0,m1),
+                EffectiveAAD(transcript,aad),i2r_key,nonce
+              ) in
+              insert Challenges(
+                session_id,I2RDirection,nonce,ciphertext,aad
+              );
+              return(Record(I2RDirection,nonce,ciphertext))
+            ) else return(RecordFailure)
+        )
+      |
+        (foreach seal_r2i <= NSealsPerDirection do
+          SealR2I(
+            m0:plaintext_t,m1:plaintext_t,aad:caller_aad_t
+          ) :=
+            if PlaintextLength(m0) = PlaintextLength(m1) then (
+              nonce <-R nonce_t;
+              let ciphertext = SealSessionRecord(
+                if_fun(challenge_bit,m0,m1),
+                EffectiveAAD(transcript,aad),r2i_key,nonce
+              ) in
+              insert Challenges(
+                session_id,R2IDirection,nonce,ciphertext,aad
+              );
+              return(Record(R2IDirection,nonce,ciphertext))
+            ) else return(RecordFailure)
+        )
+      |
+        (foreach origin_i2r <= NSealsPerDirection do
+          SealOriginI2R(plaintext:plaintext_t,aad:caller_aad_t) :=
+            nonce <-R nonce_t;
+            let ciphertext = SealSessionRecord(
+              plaintext,EffectiveAAD(transcript,aad),i2r_key,nonce
+            ) in
+            event SessionRecordSealed(
+              session_id,I2RDirection,nonce,ciphertext,aad
+            );
+            return(Record(I2RDirection,nonce,ciphertext))
+        )
+      |
+        (foreach origin_r2i <= NSealsPerDirection do
+          SealOriginR2I(plaintext:plaintext_t,aad:caller_aad_t) :=
+            nonce <-R nonce_t;
+            let ciphertext = SealSessionRecord(
+              plaintext,EffectiveAAD(transcript,aad),r2i_key,nonce
+            ) in
+            event SessionRecordSealed(
+              session_id,R2IDirection,nonce,ciphertext,aad
+            );
+            return(Record(R2IDirection,nonce,ciphertext))
+        )
+      |
+        (foreach open_i2r <= NOpensPerDirection do
+          OpenI2R(
+            nonce:nonce_t,ciphertext:ciphertext_t,aad:caller_aad_t
+          ) :=
+            get Challenges(
+              =session_id,=I2RDirection,=nonce,=ciphertext,=aad
+            ) in return(OpenNone)
+            else (
+              let PlaintextSome(plaintext:plaintext_t) =
+                OpenSessionRecord(
+                  ciphertext,EffectiveAAD(transcript,aad),
+                  i2r_key,nonce
+                )
+              in (
+                event SessionRecordOpened(
+                  session_id,I2RDirection,nonce,ciphertext,aad
+                );
+                return(OpenSome(plaintext))
+              ) else return(OpenNone)
+            )
+        )
+      |
+        (foreach open_r2i <= NOpensPerDirection do
+          OpenR2I(
+            nonce:nonce_t,ciphertext:ciphertext_t,aad:caller_aad_t
+          ) :=
+            get Challenges(
+              =session_id,=R2IDirection,=nonce,=ciphertext,=aad
+            ) in return(OpenNone)
+            else (
+              let PlaintextSome(plaintext:plaintext_t) =
+                OpenSessionRecord(
+                  ciphertext,EffectiveAAD(transcript,aad),
+                  r2i_key,nonce
+                )
+              in (
+                event SessionRecordOpened(
+                  session_id,R2IDirection,nonce,ciphertext,aad
+                );
+                return(OpenSome(plaintext))
+              ) else return(OpenNone)
+            )
+        )
+      )

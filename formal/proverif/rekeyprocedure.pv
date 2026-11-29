@@ -1,0 +1,370 @@
+(* expect: true true true true true true true true true true false false false false false false false false false false false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Rekey procedure for the first epoch transition (0 to 1), as two state
+   machines. rekeyconfirm.pv asks who can make a confirmation verify; this
+   model asks what the endpoints do with a verified confirmation: which
+   attempt each one commits to, releases and activates, and in which order.
+
+   A handshake is a fresh root shared by the initiator and the responder. The
+   next epoch root is a function of the carried rekey secret, that fresh root
+   and the epoch; a confirmation is (attempt number, tag), the tag a one-way
+   function of the root, the epoch, the attempt number and the sender's
+   direction.
+
+   Initiator. Its state is one private channel used as a cell that holds
+   (attempt counter, idle or the staged root, authorization flag). Every step
+   takes the value out of the cell and puts the next one back:
+     stage     idle, counter n       -> staged root, counter n+1, flag clear;
+                                        sends the confirmation for n+1
+     verify    staged, flag clear    -> flag set, on the reply for that root
+                                        and that attempt number
+     abort     staged, any flag      -> idle, flag clear, counter kept
+     activate  staged, flag set      -> nothing is put back
+   Activation is therefore final for the epoch: no later step can stage or
+   confirm, which is how the destruction of the carried rekey secret is
+   represented. After it the initiator sends one record under the new
+   epoch's initiator-to-responder key.
+
+   Responder. Every handshake it stages is a candidate in a table. Its
+   commitment is a second cell: uncommitted, or committed to (root, attempt).
+   A confirmation whose tag matches a candidate for the attempt number it
+   carries commits an uncommitted responder; it moves a committed one only if
+   the number is strictly higher than the committed one, releasing the older
+   commitment; the committed confirmation again gets the same reply; anything
+   else is dropped. The responder activates on a record that opens under the
+   new epoch's initiator-to-responder key of the committed root, and nothing
+   is put back in the cell after that. The model has no step that lets a
+   committed responder abort.
+
+   Network. Confirmations, replies and records all travel on the public
+   channel: the attacker reads, drops, delays, reorders, replays and replaces
+   them. For confirmations and replies that is the exchange a Driver
+   performs, which carries them in control frames that are not sealed, and a
+   stronger adversary than the permitted alternative of carrying them inside
+   the old authenticated record epoch. Handshakes are unbounded in number;
+   the responder may stage one the initiator never stages, and the other way
+   round, at any time.
+
+   Bound. The initiator makes at most three attempts in the epoch (attempt
+   numbers 1 to 3). Without the bound the counter cell takes infinitely many
+   values and ProVerif does not terminate. Three attempts are enough for an
+   aborted attempt between two others and for a delayed confirmation of
+   either earlier one. Nothing is claimed for a fourth attempt.
+
+   Restriction. ProVerif keeps every value ever written to a private channel
+   readable for ever, so on its own it lets the initiator abort a staged
+   attempt and also activate it. Each cell value therefore carries a fresh
+   stamp, each read records CellRead(stamp read, stamp of the read), and the
+   restriction below says that a stamp is read at most once. That is a fact
+   about the process, not an assumption about the protocol: a stamp is
+   created immediately before the one output that carries it, the cell
+   channel is never given to the attacker, and an output is consumed by at
+   most one input. The stage step's cell input is marked precise for the same
+   kind of reason: one execution of an input receives one value. The
+   responder's cell has no stamps, so ProVerif also explores responder
+   executions that reuse an earlier commitment; that only adds behaviour.
+
+   Sound simplifications, each of which only adds behaviour: candidates are
+   never removed (no limit, no eviction, no destruction on an uncommitted
+   abort or on completion); the attacker may hand an endpoint the same chosen
+   fresh root more than once in the cases where it chooses roots. A step
+   attempted when its precondition does not hold takes the cell value and
+   stops, so that endpoint does nothing further; every sequence of steps
+   whose preconditions hold remains possible, so no behaviour of the
+   procedure is lost.
+
+   What this loses: the responder's receive promotion and its ActivateRekey
+   are one step; a refused step returns no error; a resent reply is the
+   attacker's replay or the responder's repeated answer. The grace counter,
+   the initiator's refusal of a staged-epoch record before it activates,
+   epochs beyond the first, the epoch field of a confirmation, the candidate
+   limit, key erasure, replay windows and the handshake itself are not
+   modelled.
+
+   Five independent instances, told apart by the first event argument:
+     caseNone       neither rekey input is disclosed
+     caseOld        the carried rekey secret is disclosed
+     caseFresh      every fresh root is disclosed, and both endpoints also
+                    stage fresh roots the attacker chooses
+     caseUnordered  as caseNone, but the responder accepts a confirmation
+                    whatever its attempt number (control)
+     caseBoth       both rekey inputs are disclosed (control) *)
+
+type stamp.
+
+const recI2R, recR2I, recEpoch1, recSeq0: bitstring.
+const caseNone, caseOld, caseFresh, caseBoth, caseUnordered: bitstring.
+const recFirst: bitstring.
+fun recroot(bitstring): key [private].
+fun recrekeychain(key): key.
+fun recrekeyroot(key, key, bitstring): key.
+fun recconfirm(key, bitstring, nat, bitstring): bitstring.
+fun reckey(key, bitstring, bitstring): key.
+fun recmsg(key): key.
+
+const stIdle: bitstring.
+fun stStaged(key): bitstring [data].
+const rsNone: bitstring.
+fun rsCommitted(key, nat): bitstring [data].
+
+table cand(bitstring, key).
+
+event CellRead(stamp, stamp).
+event IStaged(bitstring, key, nat).
+event IVerified(bitstring, key, nat).
+event IAborted(bitstring, key, nat).
+event IActivated(bitstring, key, nat).
+event RCommitted(bitstring, key, nat).
+event RReleased(bitstring, key, nat).
+event RSuperseded(bitstring, key, nat, key, nat).
+event RActivated(bitstring, key, nat).
+
+(* A cell value is read at most once; see "Restriction" above. *)
+restriction s: stamp, x: stamp, y: stamp;
+  event(CellRead(s, x)) && event(CellRead(s, y)) ==> x = y.
+
+(* Neither rekey input disclosed.
+   Activation agreement: the initiator activates only an attempt the
+   responder committed to, under the same attempt number. *)
+query r: key, a: nat;
+  event(IActivated(caseNone, r, a)) ==> event(RCommitted(caseNone, r, a)).
+(* Responder follows: the responder activates only an attempt the initiator
+   activated. *)
+query r: key, a: nat;
+  event(RActivated(caseNone, r, a)) ==> event(IActivated(caseNone, r, a)).
+(* Superseding safety: no execution contains both the responder releasing its
+   commitment to an attempt and the initiator activating that attempt, in
+   either order. *)
+query r: key, a: nat;
+  event(RReleased(caseNone, r, a)) && event(IActivated(caseNone, r, a)) ==> false.
+(* No carry-over: the initiator activates only an attempt whose reply it
+   verified. An attempt number names one staged attempt. *)
+query r: key, a: nat;
+  event(IActivated(caseNone, r, a)) ==> event(IVerified(caseNone, r, a)).
+
+(* The first three after the carried rekey secret is disclosed, while the
+   fresh roots stay secret. *)
+query r: key, a: nat;
+  event(IActivated(caseOld, r, a)) ==> event(RCommitted(caseOld, r, a)).
+query r: key, a: nat;
+  event(RActivated(caseOld, r, a)) ==> event(IActivated(caseOld, r, a)).
+query r: key, a: nat;
+  event(RReleased(caseOld, r, a)) && event(IActivated(caseOld, r, a)) ==> false.
+
+(* The mirror case: the fresh roots are disclosed and the attacker also
+   chooses fresh roots for both endpoints, while the carried rekey secret
+   stays secret. Here the attacker can have the initiator stage one root
+   under two attempt numbers, so "responder follows" is stated for the root:
+   with the attempt number as well ProVerif reports "cannot be proved",
+   from a derivation in which the responder reuses a commitment it has
+   already left, which the unstamped responder cell allows. *)
+query r: key, a: nat;
+  event(IActivated(caseFresh, r, a)) ==> event(RCommitted(caseFresh, r, a)).
+query r: key, a: nat, b: nat;
+  event(RActivated(caseFresh, r, a)) ==> event(IActivated(caseFresh, r, b)).
+query r: key, a: nat;
+  event(RReleased(caseFresh, r, a)) && event(IActivated(caseFresh, r, a)) ==> false.
+
+(* Control: without the attempt-number comparison a delayed confirmation of
+   an earlier, withdrawn attempt releases the commitment the initiator then
+   activates. *)
+query r: key, a: nat;
+  event(RReleased(caseUnordered, r, a)) && event(IActivated(caseUnordered, r, a)) ==> false.
+(* Control: once both rekey inputs are disclosed the attacker forges the
+   reply and the initiator activates an attempt the responder never
+   committed to. *)
+query r: key, a: nat;
+  event(IActivated(caseBoth, r, a)) ==> event(RCommitted(caseBoth, r, a)).
+
+(* Reachability guards: the initiator activates; the responder commits; the
+   responder releases one commitment for another; the responder activates;
+   and one complete run in which the initiator aborts an attempt, the
+   responder is released from it by the next one, and that one activates on
+   both sides. Then the events on the left of the disclosure-case queries. *)
+query r: key, a: nat; event(IActivated(caseNone, r, a)).
+query r: key, a: nat; event(RCommitted(caseNone, r, a)).
+query r: key, a: nat, r2: key, a2: nat; event(RSuperseded(caseNone, r, a, r2, a2)).
+query r: key, a: nat; event(RActivated(caseNone, r, a)).
+query r: key, a: nat, r2: key, a2: nat;
+  event(IAborted(caseNone, r, a)) && event(RSuperseded(caseNone, r, a, r2, a2))
+  && event(IActivated(caseNone, r2, a2)) && event(RActivated(caseNone, r2, a2))
+  ==> false.
+query r: key, a: nat; event(IActivated(caseOld, r, a)).
+query r: key, a: nat; event(RReleased(caseOld, r, a)).
+query r: key, a: nat; event(RActivated(caseOld, r, a)).
+query r: key, a: nat; event(IActivated(caseFresh, r, a)).
+query r: key, a: nat; event(RReleased(caseFresh, r, a)).
+query r: key, a: nat; event(RActivated(caseFresh, r, a)).
+
+let IStage(kase: bitstring, rekey: key, icell: channel, fresh: key) =
+  in(icell, (s: stamp, n: nat, =stIdle, auth: bool)) [precise];
+  new s2: stamp;
+  event CellRead(s, s2);
+  if n < 3 then
+  let root = recrekeyroot(rekey, fresh, recEpoch1) in
+  event IStaged(kase, root, n + 1);
+  out(c, (n + 1, recconfirm(root, recEpoch1, n + 1, recI2R)));
+  out(icell, (s2, n + 1, stStaged(root), false)).
+
+let IVerify(kase: bitstring, icell: channel) =
+  in(c, (a: nat, tag: bitstring));
+  in(icell, (s: stamp, =a, stStaged(root: key), =false));
+  new s2: stamp;
+  event CellRead(s, s2);
+  if tag = recconfirm(root, recEpoch1, a, recR2I) then
+  event IVerified(kase, root, a);
+  out(icell, (s2, a, stStaged(root), true)).
+
+let IAbort(kase: bitstring, icell: channel) =
+  in(icell, (s: stamp, n: nat, stStaged(root: key), auth: bool));
+  new s2: stamp;
+  event CellRead(s, s2);
+  event IAborted(kase, root, n);
+  out(icell, (s2, n, stIdle, false)).
+
+let IActivate(kase: bitstring, icell: channel) =
+  in(icell, (s: stamp, n: nat, stStaged(root: key), =true));
+  new s2: stamp;
+  event CellRead(s, s2);
+  event IActivated(kase, root, n);
+  new iv: nonce;
+  out(c, (iv, aenc(recmsg(reckey(root, recI2R, recEpoch1)), iv,
+                   (recI2R, recEpoch1, recSeq0), recFirst))).
+
+let RAccept(kase: bitstring, rcell: channel) =
+  in(c, (a: nat, tag: bitstring));
+  get cand(=kase, root) suchthat tag = recconfirm(root, recEpoch1, a, recI2R) in
+  in(rcell, rs: bitstring);
+  if rs = rsNone then (
+    event RCommitted(kase, root, a);
+    out(c, (a, recconfirm(root, recEpoch1, a, recR2I)));
+    out(rcell, rsCommitted(root, a))
+  ) else
+  let rsCommitted(r0, a0) = rs in
+  if r0 = root && a0 = a then (
+    out(c, (a, recconfirm(root, recEpoch1, a, recR2I)));
+    out(rcell, rs)
+  ) else if a0 < a then (
+    event RReleased(kase, r0, a0);
+    event RCommitted(kase, root, a);
+    event RSuperseded(kase, r0, a0, root, a);
+    out(c, (a, recconfirm(root, recEpoch1, a, recR2I)));
+    out(rcell, rsCommitted(root, a))
+  ) else
+    out(rcell, rs).
+
+let RAcceptUnordered(kase: bitstring, rcell: channel) =
+  in(c, (a: nat, tag: bitstring));
+  get cand(=kase, root) suchthat tag = recconfirm(root, recEpoch1, a, recI2R) in
+  in(rcell, rs: bitstring);
+  if rs = rsNone then (
+    event RCommitted(kase, root, a);
+    out(c, (a, recconfirm(root, recEpoch1, a, recR2I)));
+    out(rcell, rsCommitted(root, a))
+  ) else
+  let rsCommitted(r0, a0) = rs in
+  if r0 = root && a0 = a then (
+    out(c, (a, recconfirm(root, recEpoch1, a, recR2I)));
+    out(rcell, rs)
+  ) else (
+    event RReleased(kase, r0, a0);
+    event RCommitted(kase, root, a);
+    event RSuperseded(kase, r0, a0, root, a);
+    out(c, (a, recconfirm(root, recEpoch1, a, recR2I)));
+    out(rcell, rsCommitted(root, a))
+  ).
+
+let RActivate(kase: bitstring, rcell: channel) =
+  in(c, (iv: nonce, x: bitstring));
+  in(rcell, rsCommitted(root: key, a: nat));
+  let m = adec(recmsg(reckey(root, recI2R, recEpoch1)), iv,
+               (recI2R, recEpoch1, recSeq0), x) in
+  event RActivated(kase, root, a).
+
+let InitiatorSteps(kase: bitstring, icell: channel) =
+  (! IVerify(kase, icell)) | (! IAbort(kase, icell)) | (! IActivate(kase, icell)).
+
+let Handshakes(kase: bitstring, rekey: key, icell: channel) =
+  ! new fs: bitstring;
+    let fresh = recroot(fs) in
+    (
+      IStage(kase, rekey, icell, fresh)
+    | insert cand(kase, recrekeyroot(rekey, fresh, recEpoch1))
+    ).
+
+let DisclosedHandshakes(kase: bitstring, rekey: key, icell: channel) =
+    (! new fs: bitstring;
+       let fresh = recroot(fs) in
+       (
+         out(c, fresh)
+       | IStage(kase, rekey, icell, fresh)
+       | insert cand(kase, recrekeyroot(rekey, fresh, recEpoch1))
+       ))
+  | (! in(c, chosenI: key); IStage(kase, rekey, icell, chosenI))
+  | (! in(c, chosenR: key);
+       insert cand(kase, recrekeyroot(rekey, chosenR, recEpoch1))).
+
+process
+  (
+    new seedN: bitstring;
+    let rekeyN = recrekeychain(recroot(seedN)) in
+    new icellN: channel; new rcellN: channel; new s0N: stamp;
+    (
+      out(icellN, (s0N, 0, stIdle, false)) | out(rcellN, rsNone)
+    | InitiatorSteps(caseNone, icellN)
+    | (! RAccept(caseNone, rcellN)) | (! RActivate(caseNone, rcellN))
+    | Handshakes(caseNone, rekeyN, icellN)
+    )
+  )
+  |
+  (
+    new seedO: bitstring;
+    let rekeyO = recrekeychain(recroot(seedO)) in
+    new icellO: channel; new rcellO: channel; new s0O: stamp;
+    (
+      out(icellO, (s0O, 0, stIdle, false)) | out(rcellO, rsNone)
+    | InitiatorSteps(caseOld, icellO)
+    | (! RAccept(caseOld, rcellO)) | (! RActivate(caseOld, rcellO))
+    | Handshakes(caseOld, rekeyO, icellO)
+    | out(c, rekeyO)
+    )
+  )
+  |
+  (
+    new seedF: bitstring;
+    let rekeyF = recrekeychain(recroot(seedF)) in
+    new icellF: channel; new rcellF: channel; new s0F: stamp;
+    (
+      out(icellF, (s0F, 0, stIdle, false)) | out(rcellF, rsNone)
+    | InitiatorSteps(caseFresh, icellF)
+    | (! RAccept(caseFresh, rcellF)) | (! RActivate(caseFresh, rcellF))
+    | DisclosedHandshakes(caseFresh, rekeyF, icellF)
+    )
+  )
+  |
+  (
+    new seedU: bitstring;
+    let rekeyU = recrekeychain(recroot(seedU)) in
+    new icellU: channel; new rcellU: channel; new s0U: stamp;
+    (
+      out(icellU, (s0U, 0, stIdle, false)) | out(rcellU, rsNone)
+    | InitiatorSteps(caseUnordered, icellU)
+    | (! RAcceptUnordered(caseUnordered, rcellU))
+    | (! RActivate(caseUnordered, rcellU))
+    | Handshakes(caseUnordered, rekeyU, icellU)
+    )
+  )
+  |
+  (
+    new seedB: bitstring;
+    let rekeyB = recrekeychain(recroot(seedB)) in
+    new icellB: channel; new rcellB: channel; new s0B: stamp;
+    (
+      out(icellB, (s0B, 0, stIdle, false)) | out(rcellB, rsNone)
+    | InitiatorSteps(caseBoth, icellB)
+    | (! RAccept(caseBoth, rcellB)) | (! RActivate(caseBoth, rcellB))
+    | DisclosedHandshakes(caseBoth, rekeyB, icellB)
+    | out(c, rekeyB)
+    )
+  )

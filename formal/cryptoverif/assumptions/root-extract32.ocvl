@@ -1,0 +1,48 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* SHA-384 uses its specified IV, compression with feed-forward, and the
+   leftmost 384 result bits. InnerPoint fixes the state after 128 copies of
+   0x36 and the suffix 0x80 || zero[79] || BE128(1280) following the
+   32-byte root. OuterPoint fixes the state after 128 copies of 0x5c and
+   the suffix 0x80 || zero[63] || BE128(1408) following the 48-byte digest.
+   These two fixed-point games are assumptions about the concrete maps. *)
+ifdef(`ROOT32_TYPE',,`define(`ROOT32_TYPE',`root32_t')type ROOT32_TYPE [fixed,large].')
+type digest48_t [fixed,large].
+ifdef(`PRK48_TYPE',,`define(`PRK48_TYPE',`prk48_t')type PRK48_TYPE [fixed,large].')
+type inner_point_t [fixed].
+type outer_point_t [fixed].
+const InnerPoint: inner_point_t.
+const OuterPoint: outer_point_t.
+fun RootInner(ROOT32_TYPE, inner_point_t): digest48_t.
+fun RootOuter(digest48_t, outer_point_t): PRK48_TYPE.
+param NRoots, NCalls.
+proba AdvRootInner.
+proba AdvRootOuter.
+
+equiv(root_inner32)
+  !NRoots new root: ROOT32_TYPE;
+    InnerValue() := return(RootInner(root, InnerPoint))
+  <=(AdvRootInner(time, NRoots))=>
+  !NRoots InnerValue() := new digest: digest48_t; return(digest).
+equiv(root_outer48)
+  !NRoots new digest: digest48_t;
+    OuterValue() := return(RootOuter(digest, OuterPoint))
+  <=(AdvRootOuter(time, NRoots))=>
+  !NRoots OuterValue() := new prk: PRK48_TYPE; return(prk).
+
+letfun Extract32(root: ROOT32_TYPE) = RootOuter(RootInner(root, InnerPoint), OuterPoint).
+
+(* The reference and all repeated reads use the same root handle. The witness
+   checks the same repeat expression after the reference has been observed. *)
+letfun RepeatPRK(prk: PRK48_TYPE) = prk.
+
+(* The consumer substitutes NRoots*NCalls for the producer's #GetPRK. *)
+ifdef(`PROVE_ROOT_EXTRACT32',`query_equiv(root_extract32)',`equiv(root_extract32)')
+  !NRoots new root: ROOT32_TYPE;
+    (ReferencePRK() := return(Extract32(root)) |
+     !NCalls GetPRK() := return(Extract32(root)))
+  <=(ifdef(`PROVE_ROOT_EXTRACT32',`?',`
+    AdvRootOuter(time, NRoots) +
+    AdvRootInner(time + (NRoots + NRoots*NCalls)*time(RootOuter), NRoots)'))=>
+  !NRoots new prk: PRK48_TYPE;
+    (ReferencePRK() := return(prk) |
+     !NCalls GetPRK() := return(RepeatPRK(prk))).

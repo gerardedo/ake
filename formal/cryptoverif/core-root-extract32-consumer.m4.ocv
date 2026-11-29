@@ -1,0 +1,17 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/root-extract32.ocvl')
+type observation_t [bounded].
+fun Observe(prk48_t): observation_t.
+query secret challenge_bit [cv_bit].
+proof {
+  crypto root_extract32 **;
+  simplify;
+  merge_branches;
+  success
+}
+process
+  ObserveRoot() :=
+    challenge_bit <-R bool;
+    root <-R root32_t;
+    if challenge_bit then return(Observe(Extract32(root)))
+    else (ideal_prk <-R prk48_t; return(Observe(ideal_prk))).

@@ -1,0 +1,1 @@
+RESULT Proved indistinguishability between game 1 and game 2

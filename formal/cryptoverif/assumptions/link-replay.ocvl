@@ -1,0 +1,49 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+include(`assumptions/pq-kdf-chaining.ocvl')
+type keypairseed_t [bounded,large].
+type kem_skey_t [bounded,large].
+type kem_pkey_t [bounded,large].
+type kem_ciphertext_t [fixed,large].
+type encapsulation_t [fixed,large].
+proba AdvKEMCCA.
+proba PKEMKeyCollision.
+proba PKEMCiphertextCollision.
+expand IND_CCA2_KEM(
+  keypairseed_t, kem_pkey_t, kem_skey_t, kem_secret_t, kem_ciphertext_t,
+  encapsulation_t, KEMPublic, KEMPrivate, Encap, EncapPair, Decap,
+  DecapSome, AdvKEMCCA, PKEMKeyCollision, PKEMCiphertextCollision
+).
+
+type transcript_fields_t [bounded].
+fun KDFInfo(kem_pkey_t, kem_ciphertext_t, transcript_fields_t): kdf_info_t [data].
+type leaf_t [fixed,large].
+type export_label_t [fixed].
+const TagLabel: export_label_t.
+const RefusalLabel: export_label_t.
+const BaseLabel: export_label_t.
+equation TagLabel <> RefusalLabel.
+equation RefusalLabel <> BaseLabel.
+equation TagLabel <> BaseLabel.
+proba AdvSessionExpand.
+expand PRF(session_root_t, export_label_t, leaf_t, SessionExpand, AdvSessionExpand).
+type salt_t [fixed,large].
+type tag_t [fixed].
+type observation_t [bounded].
+fun TagPrefix(leaf_t): tag_t.
+fun ObserveBase(leaf_t, salt_t): observation_t.
+
+type life_t [fixed].
+const Life1: life_t.
+const Life2: life_t.
+equation Life1 <> Life2.
+table Completed(life_t).
+
+(* Both models call the same decapsulation and equality guard. Each Take
+   oracle in the leaf game has its own one-use state. *)
+define(`WITH_REPLAY_SECRET',`let DecapSome($1:kem_secret_t) = Decap($2, KEMPrivate($4)) in
+    if $2 = $3 then')dnl
+define(`COMPLETE_LIFE',`insert Completed($1);')dnl
+define(`WITH_BOTH_LIVES',`get Completed(=Life1) in get Completed(=Life2) in')dnl
+define(`WITH_OTHER_ROOT',`if $1 <> selected_fields then
+    let other_info = KDFInfo(KEMPublic(key_seed), ciphertext, $1) in
+    let other_root = DeriveCore($2, c2, other_info) in')dnl

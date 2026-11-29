@@ -1,0 +1,357 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Fixed post-quantum-route game for one authenticated handshake replayed
+   into multiple restored responder lives. The lives share one Session root
+   and all of its sibling exports, but each draws its own public Link salt.
+   The adversary sees the complete tag and refusal exports, has a
+   decapsulation oracle for other KEM ciphertexts, and can seal and open
+   records under chosen salts. The first responder record follows the real
+   R2I directional-chain and ratchet derivation. A companion salt-trial game
+   covers the same downstream boundary without the KEM step.
+
+   This is the selected-PQ-route computational counterpart of
+   linkrollback.pv. It does not prove the adaptive five-route ledger, store
+   rollback safety, physical erasure or Link convergence.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  remove_assign binder the_sk;
+  remove_assign binder the_pk;
+  crypto ind_cca2(Encap) [variables: keypairseed->seed, kseed->kseed_1];
+  crypto prf(CoreKDF) *;
+  crypto prf(ExpandSession) *;
+  crypto root_extract32 *;
+  crypto prf(ExpandRoot) *;
+  crypto root_extract32 *;
+  crypto prf(ExpandRoot) *;
+  crypto prf(Ratchet) *;
+  crypto int_ctxt(SealLinkRecord) *;
+  simplify;
+  crypto ind_cpa(SealLinkRecord) *;
+  success
+}
+
+type keypairseed_t [bounded,large].
+type kem_skey_t [bounded,large].
+type kem_pkey_t [bounded,large].
+type kem_secret_t [fixed,large].
+type kem_ciphertext_t [fixed,large].
+type encapsulation_t [fixed,large].
+proba AdvKEMCCA.
+proba PKEMKeyCollision.
+proba PKEMCiphertextCollision.
+expand IND_CCA2_KEM(
+  keypairseed_t,
+  kem_pkey_t,
+  kem_skey_t,
+  kem_secret_t,
+  kem_ciphertext_t,
+  encapsulation_t,
+  KEMPublic,
+  KEMPrivate,
+  Encap,
+  EncapPair,
+  Decap,
+  DecapSome,
+  AdvKEMCCA,
+  PKEMKeyCollision,
+  PKEMCiphertextCollision
+).
+
+type dh_tuple_t [bounded].
+type common_inputs_t [bounded].
+type hc_only_inputs_t [bounded].
+type handshake_commitment_t [bounded].
+type transcript_hash_t [fixed,large].
+type kdf_info_t [bounded].
+type core_input_t [bounded].
+fun HandshakeCommitment(
+  common_inputs_t,hc_only_inputs_t,kem_pkey_t,kem_ciphertext_t
+): handshake_commitment_t [data].
+fun TranscriptHash(handshake_commitment_t): transcript_hash_t [data].
+fun KDFInfo(common_inputs_t,transcript_hash_t): kdf_info_t [data].
+fun CoreInput(dh_tuple_t,kdf_info_t): core_input_t [data].
+type session_root_t [fixed,large].
+(* core-pq-kdf-interface derives this repeated-query, multi-user aggregate
+   boundary from DPRF-1, DPRF-2 and ordinary expansion. CryptoVerif does not
+   import that source game as a lemma; the exact input/output mapping is the
+   cross-game connection. *)
+proba AdvCoreKDF.
+include(`assumptions/dprf-sha384.ocvl')
+expand DPRF_SHA384_ROUTE(
+  kem_secret_t,
+  core_input_t,
+  session_root_t,
+  CoreKDF,
+  AdvCoreKDF
+).
+
+(* All Session siblings are expansions of the same selected root. Returning
+   the complete tag and refusal values is stronger than exposing the tag's
+   eight-byte prefix. *)
+type session_export_label_t [fixed].
+type session_export_info_t [bounded].
+fun SessionExportInfo(
+  transcript_hash_t,session_export_label_t
+): session_export_info_t [data].
+type secret32_t [fixed,large].
+const LinkBaseLabel: session_export_label_t.
+const LinkTagLabel: session_export_label_t.
+const LinkRefusalLabel: session_export_label_t.
+equation LinkBaseLabel <> LinkTagLabel.
+equation LinkBaseLabel <> LinkRefusalLabel.
+equation LinkTagLabel <> LinkRefusalLabel.
+proba AdvExpandSession.
+expand PRF(
+  session_root_t,
+  session_export_info_t,
+  secret32_t,
+  ExpandSession,
+  AdvExpandSession
+).
+
+type extracted_key_t [fixed,large].
+define(`ROOT32_TYPE',`secret32_t')dnl
+define(`PRK48_TYPE',`extracted_key_t')dnl
+include(`assumptions/root-extract32.ocvl')
+
+type salt_t [fixed,large].
+type direction_t [fixed].
+const R2IDirection: direction_t.
+type root_info_t [bounded].
+type ratchet_label_t [fixed].
+const MessageLabel: ratchet_label_t.
+fun SaltInfo(salt_t): root_info_t [data].
+fun RecordInfo(direction_t): root_info_t [data].
+equation forall salt:salt_t, direction:direction_t;
+  SaltInfo(salt) <> RecordInfo(direction).
+proba AdvExpandRoot.
+expand PRF(
+  extracted_key_t,
+  root_info_t,
+  secret32_t,
+  ExpandRoot,
+  AdvExpandRoot
+).
+proba AdvRatchet.
+expand PRF(
+  secret32_t,
+  ratchet_label_t,
+  secret32_t,
+  Ratchet,
+  AdvRatchet
+).
+
+type nonce_t [fixed,large].
+type plaintext_t [bounded].
+type ciphertext_t [bounded].
+type aad_t [bounded].
+proba AdvLinkAEADCPA.
+proba AdvLinkAEADIntegrity.
+expand AEAD_nonce(
+  secret32_t,
+  plaintext_t,
+  ciphertext_t,
+  aad_t,
+  nonce_t,
+  SealLinkRecord,
+  OpenLinkRecord,
+  PlaintextSome,
+  PlaintextLength,
+  AdvLinkAEADCPA,
+  AdvLinkAEADIntegrity
+).
+
+type handshake_t [bounded].
+fun Handshake(
+  kem_ciphertext_t,
+  secret32_t,
+  secret32_t
+): handshake_t [data].
+type record_t [bounded].
+fun Record(salt_t,nonce_t,ciphertext_t): record_t [data].
+const RecordFailure: record_t.
+equation forall salt:salt_t, nonce:nonce_t, ciphertext:ciphertext_t;
+  Record(salt,nonce,ciphertext) <> RecordFailure.
+type open_result_t [bounded].
+fun OpenSome(plaintext_t): open_result_t [data].
+const OpenNone: open_result_t.
+equation forall plaintext:plaintext_t; OpenSome(plaintext) <> OpenNone.
+type decap_result_t [bounded].
+fun DecapResult(kem_secret_t): decap_result_t [data].
+const DecapFailure: decap_result_t.
+equation forall shared:kem_secret_t; DecapResult(shared) <> DecapFailure.
+
+table SelectedCiphertexts(kem_pkey_t,kem_ciphertext_t).
+type handshake_id_t [fixed,large].
+table Challenges(
+  handshake_id_t,salt_t,nonce_t,ciphertext_t,aad_t
+).
+event LinkRecordSealed(
+  handshake_id_t,salt_t,nonce_t,ciphertext_t,aad_t
+).
+event LinkRecordOpened(
+  handshake_id_t,salt_t,nonce_t,ciphertext_t,aad_t
+).
+param NUsers.
+param NHandshakesPerUser.
+param NLivesPerHandshake.
+param NOtherDecapsPerUser.
+param NOriginsPerHandshake.
+param NTrialsPerHandshake.
+
+query secret challenge_bit [cv_bit].
+query forall handshake:handshake_id_t, salt:salt_t, nonce:nonce_t,
+  ciphertext:ciphertext_t, aad:aad_t;
+  event(LinkRecordOpened(handshake,salt,nonce,ciphertext,aad)) ==>
+  event(LinkRecordSealed(handshake,salt,nonce,ciphertext,aad)).
+
+process
+  Start() := challenge_bit <-R bool; return();
+
+  (foreach user <= NUsers do
+    SetupOTK() :=
+      keypairseed <-R keypairseed_t;
+      the_sk <- KEMPrivate(keypairseed);
+      the_pk <- KEMPublic(keypairseed);
+      return(the_pk);
+
+      (
+        (foreach handshake <= NHandshakesPerUser do
+          StartHandshake(
+            dh:dh_tuple_t,
+            common:common_inputs_t,
+            hc_only:hc_only_inputs_t
+          ) :=
+            handshake_id <-R handshake_id_t;
+            let EncapPair(shared_secret,kem_ciphertext) = Encap(the_pk) in
+            let hc = HandshakeCommitment(
+              common,hc_only,the_pk,kem_ciphertext
+            ) in
+            let transcript = TranscriptHash(hc) in
+            let info = KDFInfo(common,transcript) in
+            let session_root = CoreKDF(
+              shared_secret,
+              CoreInput(dh,info)
+            ) in
+            let base = ExpandSession(
+              session_root,SessionExportInfo(transcript,LinkBaseLabel)
+            ) in
+            let tag = ExpandSession(
+              session_root,SessionExportInfo(transcript,LinkTagLabel)
+            ) in
+            let refusal = ExpandSession(
+              session_root,SessionExportInfo(transcript,LinkRefusalLabel)
+            ) in
+            insert SelectedCiphertexts(the_pk,kem_ciphertext);
+            return(Handshake(kem_ciphertext,tag,refusal));
+
+            (
+              (foreach life <= NLivesPerHandshake do
+                SealLife(m0:plaintext_t,m1:plaintext_t,aad:aad_t) :=
+                  if PlaintextLength(m0) = PlaintextLength(m1) then (
+                    salt <-R salt_t;
+                    let base_prk = Extract32(base) in
+                    let channel_root = ExpandRoot(
+                      base_prk,
+                      SaltInfo(salt)
+                    ) in
+                    let channel_prk = Extract32(channel_root) in
+                    let chain_key = ExpandRoot(
+                      channel_prk,
+                      RecordInfo(R2IDirection)
+                    ) in
+                    let message_key = Ratchet(
+                      chain_key,
+                      MessageLabel
+                    ) in
+                    nonce <-R nonce_t;
+                    let ciphertext = SealLinkRecord(
+                      if_fun(challenge_bit,m0,m1),
+                      aad,
+                      message_key,
+                      nonce
+                    ) in
+                    insert Challenges(
+                      handshake_id,salt,nonce,ciphertext,aad
+                    );
+                    return(Record(salt,nonce,ciphertext))
+                  ) else return(RecordFailure)
+              ) |
+              (foreach origin <= NOriginsPerHandshake do
+                SealOrigin(
+                  salt:salt_t,plaintext:plaintext_t,aad:aad_t
+                ) :=
+                  let base_prk = Extract32(base) in
+                  let channel_root = ExpandRoot(
+                    base_prk,SaltInfo(salt)
+                  ) in
+                  let channel_prk = Extract32(channel_root) in
+                  let chain_key = ExpandRoot(
+                    channel_prk,RecordInfo(R2IDirection)
+                  ) in
+                  let message_key = Ratchet(
+                    chain_key,MessageLabel
+                  ) in
+                  nonce <-R nonce_t;
+                  let ciphertext = SealLinkRecord(
+                    plaintext,aad,message_key,nonce
+                  ) in
+                  event LinkRecordSealed(
+                    handshake_id,salt,nonce,ciphertext,aad
+                  );
+                  return(Record(salt,nonce,ciphertext))
+              ) |
+              (foreach trial <= NTrialsPerHandshake do
+                OpenTrial(
+                  salt:salt_t,
+                  nonce:nonce_t,
+                  ciphertext:ciphertext_t,
+                  aad:aad_t
+                ) :=
+                  get Challenges(
+                    =handshake_id,=salt,=nonce,=ciphertext,=aad
+                  ) in return(OpenNone)
+                  else (
+                    let base_prk = Extract32(base) in
+                    let channel_root = ExpandRoot(
+                      base_prk,SaltInfo(salt)
+                    ) in
+                    let channel_prk = Extract32(channel_root) in
+                    let chain_key = ExpandRoot(
+                      channel_prk,RecordInfo(R2IDirection)
+                    ) in
+                    let message_key = Ratchet(
+                      chain_key,MessageLabel
+                    ) in
+                    let PlaintextSome(plaintext:plaintext_t) =
+                      OpenLinkRecord(
+                        ciphertext,aad,message_key,nonce
+                      )
+                    in (
+                      event LinkRecordOpened(
+                        handshake_id,salt,nonce,ciphertext,aad
+                      );
+                      return(OpenSome(plaintext))
+                    ) else return(OpenNone)
+                  )
+              )
+            )
+        ) |
+        (foreach decapsulation <= NOtherDecapsPerUser do
+          DecapOther(kem_ciphertext:kem_ciphertext_t) :=
+            get SelectedCiphertexts(=the_pk,=kem_ciphertext) in
+              return(DecapFailure)
+            else (
+              let DecapSome(shared:kem_secret_t) = Decap(
+                kem_ciphertext,
+                the_sk
+              ) in return(DecapResult(shared))
+              else return(DecapFailure)
+            )
+        )
+      )
+  )

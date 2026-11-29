@@ -1,0 +1,87 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Selected-period forward-security game for the statement XMSS component.
+
+   FSGen is the exact two-branch evolving generator at the proof boundary:
+   branch zero gives the next 32-byte state and branch one gives the current
+   WOTS+ leaf seed. The game reveals the next state and then permits at most
+   one signing query. It proves only selected-leaf origin under the PRF interface
+   and an ideal one-time deterministic XMSS/WOTS+ unforgeability interface.
+   The public key here stands for the selected leaf: the game does not derive
+   either interface from SHA-256, prove binding through the shared Merkle root
+   and public randomizer, or model persistence, rollback, receipt atomicity,
+   erasure, successor rotation, or the Go implementation.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto prf(FSGen) state0;
+  crypto uf_cma(XMSSSign) **;
+  success
+}
+
+type secret_t [fixed,large].
+type branch_t [fixed].
+const NextBranch: branch_t.
+const LeafBranch: branch_t.
+equation NextBranch <> LeafBranch.
+proba AdvFSGen.
+expand PRF(
+  secret_t,
+  branch_t,
+  secret_t,
+  FSGen,
+  AdvFSGen
+).
+
+type xmss_private_t [bounded,large].
+type xmss_public_t [bounded,large].
+type statement_input_t [bounded].
+type xmss_signature_t [bounded].
+proba AdvSelectedXMSS.
+proba PXMSSKeyCollision.
+expand UF_CMA_det_signature(
+  secret_t,
+  xmss_public_t,
+  xmss_private_t,
+  statement_input_t,
+  xmss_signature_t,
+  XMSSPrivate,
+  XMSSPublic,
+  XMSSSign,
+  XMSSCheck,
+  AdvSelectedXMSS,
+  PXMSSKeyCollision
+).
+
+event PeriodSigned(statement_input_t).
+event PeriodAccepted(statement_input_t).
+
+query forall input:statement_input_t;
+  event(PeriodAccepted(input)) ==> event(PeriodSigned(input)).
+
+param NVerifications.
+
+process
+  Initialize() :=
+    state0 <-R secret_t;
+    let state1 = FSGen(state0,NextBranch) in
+    let leaf0 = FSGen(state0,LeafBranch) in
+    let private0 = XMSSPrivate(leaf0) in
+    let public0 = XMSSPublic(leaf0) in
+    return((public0,state1));
+    (
+      (SignPeriod(input:statement_input_t) :=
+        let signature = XMSSSign(input,private0) in
+        event PeriodSigned(input);
+        return(signature))
+    |
+      (foreach verification <= NVerifications do
+        VerifyPeriod(input:statement_input_t,signature:xmss_signature_t) :=
+          if XMSSCheck(input,public0,signature) then (
+            event PeriodAccepted(input);
+            return(true)
+          ) else return(false))
+    )

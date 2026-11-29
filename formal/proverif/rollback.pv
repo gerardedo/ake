@@ -1,0 +1,102 @@
+(* expect: false true *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+free idA, idB: bitstring.
+free restore: channel [private].
+
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  inj-event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+  ==> inj-event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                                 ctx, app, th))
+      || event(LeakIdentity(rawA)).
+
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+  ==> event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                             ctx, app, th))
+      || event(LeakIdentity(rawA)).
+
+let OriginalAccept4(ikB: identity, idB: bitstring, ctx: bitstring, ts: bitstring,
+                    spk: exponent, otk: exponent, mlsk: kemsk, myotkid: bitstring,
+                    idAhon: bitstring, pkAhon: pkey, secretR: bitstring) =
+  in(c, (rawA: pkey, initiator: bitstring, recipient: bitstring, ekA: G,
+         ct: kemct, spkid: bitstring, otkid: bitstring, initsig: bitstring,
+         n1: nonce, c1: bitstring, app: bitstring));
+  if recipient = idB then
+  if initiator = idAhon then
+  if rawA = pkAhon then
+  if otkid = myotkid then
+  let spkpub = exp(g, spk) in
+  let expectedSPKID = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  if spkid = expectedSPKID then
+  let otkpub = exp(g, otk) in
+  let mlpk = kempkof(mlsk) in
+  let hc = (tHC, suite, ctx, app, initiator, idB, rawA, publicOf(ikB), spkid,
+            spkpub, otkid, otkpub, mlpk, ekA, ct) in
+  if verify(initsig, hc, rawA) = true then
+  let mA = xPublic(rawA) in
+  let ss = kemss(kemdec(mlsk, ct), mlpk) in
+  let th = sha((tTH, hc)) in
+  let ikm = (exp(mA, spk), exp(ekA, xSecret(ikB)), exp(ekA, spk), exp(ekA, otk), ss) in
+  let sk = hkdf(ikm, (tKDF, suite, ctx, app, th)) in
+  let i2r = kdfexpand(sk, tI2R) in
+  let r2i = kdfexpand(sk, tR2I) in
+  let first = adec(i2r, n1, (th, adFirst), c1) in
+  event ReceiverGotFirst(mA, first);
+  event ReceiverOpened(mA, rawA, publicOf(ikB), initiator, idB, ekA, ct, spkpub,
+                       otkpub, mlpk, ctx, app, th);
+  (
+    out(restore, myotkid)
+  | (
+      new n2[]: nonce;
+      event ReceiverReplied(publicOf(ikB), rawA, th);
+      out(c, (n2, aenc(r2i, n2, (th, adReply), secretR)))
+    )
+  ).
+
+let ResponderRolledBack(ikB: identity, idB: bitstring, idAhon: bitstring,
+                        pkAhon: pkey, secretR: bitstring) =
+  in(c, ctx: bitstring);
+  new spk[]: exponent;
+  new ts[]: bitstring;
+  let spkpub = exp(g, spk) in
+  let spksig = sign((tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub), ikB) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  event PrekeySigned(publicOf(ikB), ctx, idB, ts, spkpub);
+  out(c, (idB, ctx, ts, spkpub, spksig));
+  ! (
+      new otk[]: exponent;
+      new mlsk[]: kemsk;
+      new otkid[]: bitstring;
+      let otkpub = exp(g, otk) in
+      let mlpk = kempkof(mlsk) in
+      let otksig = sign((tOTK, suite, ctx, idB, publicOf(ikB), ts, spkid, spkpub, otkid,
+                         otkpub, mlpk), ikB) in
+      event OTKSigned(publicOf(ikB), ctx, idB, ts, spkid, spkpub, otkid, otkpub,
+                      mlpk);
+      out(c, (otkid, otkpub, mlpk, otksig));
+      (
+        OriginalAccept4(ikB, idB, ctx, ts, spk, otk, mlsk, otkid, idAhon,
+                        pkAhon, secretR)
+      | (in(restore, =otkid);
+         Accept4(ikB, idB, ctx, ts, spk, otk, mlsk, otkid, idAhon, pkAhon,
+                 secretR))
+      )
+    ).
+
+process
+  new mlA: mlsecret; new edA: edsecret; new xA: exponent;
+  let ikA = privateIdentity(mlA, edA, xA) in
+  new mlB: mlsecret; new edB: edsecret; new xB: exponent;
+  let ikB = privateIdentity(mlB, edB, xB) in
+  let pkA = publicOf(ikA) in
+  let pkB = publicOf(ikB) in
+  out(c, (pkA, pkB));
+  (
+    (! Initiator(ikA, idA, pkB, pubPayload))
+  | (! ResponderRolledBack(ikB, idB, idA, pkA, pubReply))
+  )

@@ -1,0 +1,77 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* Bounded role-symmetry model. Identity X acts honestly as both an initiator
+   toward B and a responder for A. The bounded responders avoid the divergence
+   caused by putting the same identity into two replicated role processes. *)
+
+free idA, idB, idX: bitstring.
+free mlA, mlB, mlX: mlsecret [private].
+free edA, edB, edX: edsecret [private].
+free xA, xB, xX: exponent [private].
+
+query mA: G, rawA: pkey, pkB: pkey, a: bitstring, b: bitstring, ek: G,
+      ct: kemct, spk: G, otk: G, mk: kempk, ctx: bitstring, app: bitstring,
+      th: bitstring;
+  event(ReceiverOpened(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk, ctx, app, th))
+      && event(HonestIdentity(rawA))
+  ==> event(InitiatorStarted(mA, rawA, pkB, a, b, ek, ct, spk, otk, mk,
+                             ctx, app, th)).
+
+query pkB: pkey, rawA: pkey, th: bitstring;
+  event(InitiatorOpenedReply(pkB, rawA, th)) && event(HonestIdentity(pkB))
+  ==> event(ReceiverReplied(pkB, rawA, th)).
+
+(* Both directions involving dual-role X must actually execute. *)
+query mX: G, ek: G, ct: kemct, spk: G, otk: G, mk: kempk,
+      ctx: bitstring, app: bitstring, th: bitstring;
+  event(InitiatorStarted(mX, publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)), publicIdentity(mlPublic(mlB),edPublic(edB),exp(g,xB)), idX, idB,
+                         ek, ct, spk, otk, mk, ctx, app, th))
+      && event(ReceiverOpened(mX, publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)), publicIdentity(mlPublic(mlB),edPublic(edB),exp(g,xB)), idX, idB,
+                              ek, ct, spk, otk, mk, ctx, app, th)).
+
+query mA: G, ek: G, ct: kemct, spk: G, otk: G, mk: kempk,
+      ctx: bitstring, app: bitstring, th: bitstring;
+  event(InitiatorStarted(mA, publicIdentity(mlPublic(mlA),edPublic(edA),exp(g,xA)), publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)), idA, idX,
+                         ek, ct, spk, otk, mk, ctx, app, th))
+      && event(ReceiverOpened(mA, publicIdentity(mlPublic(mlA),edPublic(edA),exp(g,xA)), publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)), idA, idX,
+                              ek, ct, spk, otk, mk, ctx, app, th)).
+
+let ResponderOnce(ikB: identity, idB: bitstring, idAH: bitstring,
+                  pkAH: pkey, secretR: bitstring) =
+  event TrustedInitiator(idAH, pkAH);
+  in(c, ctx: bitstring);
+  new spk[]: exponent;
+  new ts[]: bitstring;
+  insert spkSecrets(spk);
+  let spkpub = exp(g, spk) in
+  let spksig = sign((tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub), ikB) in
+  let spkid = sha((tSPKID, (tSPK, suite, ctx, idB, publicOf(ikB), ts, spkpub))) in
+  event PrekeySigned(publicOf(ikB), ctx, idB, ts, spkpub);
+  out(c, (idB, ctx, ts, spkpub, spksig));
+  new otk[]: exponent;
+  new mlsk[]: kemsk;
+  new otkid[]: bitstring;
+  insert otkSecrets(otk);
+  insert kemSecrets(mlsk);
+  let otkpub = exp(g, otk) in
+  let mlpk = kempkof(mlsk) in
+  let otksig = sign((tOTK, suite, ctx, idB, publicOf(ikB), ts, spkid, spkpub, otkid,
+                     otkpub, mlpk), ikB) in
+  event OTKSigned(publicOf(ikB), ctx, idB, ts, spkid, spkpub, otkid, otkpub,
+                  mlpk);
+  out(c, (otkid, otkpub, mlpk, otksig));
+  Accept4(ikB, idB, ctx, ts, spk, otk, mlsk, otkid, idAH, pkAH, secretR).
+
+process
+  event HonestIdentity(publicIdentity(mlPublic(mlA),edPublic(edA),exp(g,xA)));
+  event HonestIdentity(publicIdentity(mlPublic(mlB),edPublic(edB),exp(g,xB)));
+  event HonestIdentity(publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)));
+  out(c, (publicIdentity(mlPublic(mlA),edPublic(edA),exp(g,xA)), publicIdentity(mlPublic(mlB),edPublic(edB),exp(g,xB)), publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX))));
+  (
+    Initiator(privateIdentity(mlX,edX,xX), idX, publicIdentity(mlPublic(mlB),edPublic(edB),exp(g,xB)), pubPayload)
+  | ResponderOnce(privateIdentity(mlB,edB,xB), idB, idX, publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)), pubReply)
+  | Initiator(privateIdentity(mlA,edA,xA), idA, publicIdentity(mlPublic(mlX),edPublic(edX),exp(g,xX)), pubPayload)
+  | ResponderOnce(privateIdentity(mlX,edX,xX), idX, idA, publicIdentity(mlPublic(mlA),edPublic(edA),exp(g,xA)), pubReply)
+  )
+
+(* expect: true true false false *)

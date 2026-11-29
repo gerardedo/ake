@@ -1,0 +1,154 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Crossed-attempt confirmation game for a bounded population of staged
+   rekeys. Each candidate has one hidden epoch root and public epoch and
+   attempt values. The adversary may create, reflect, alter or cross
+   confirmations. SUF-CMA covers an independently guessed tag; verification
+   establishes origin under the same root, epoch, attempt and opposite sender
+   direction. Attempts are public abstract values, so the game does not rely
+   on their unpredictability or model the implementation's 32-bit counter.
+
+   The game covers the cryptographic CONF step. It does not model the
+   Channel transition state, timeouts, candidate eviction or activation.
+*)
+
+set autoMergeBranches = false.
+set forgetOldGames = true.
+
+proof {
+  crypto root_extract32 *;
+  crypto suf_cma(ConfirmationMAC) **;
+  success
+}
+
+type epoch_root_t [fixed,large].
+type extracted_key_t [fixed,large].
+define(`ROOT32_TYPE',`epoch_root_t')dnl
+define(`PRK48_TYPE',`extracted_key_t')dnl
+include(`assumptions/root-extract32.ocvl')
+
+type binding_t [fixed,large].
+type epoch_t [fixed].
+type attempt_t [fixed,large].
+type direction_t [fixed].
+const InitiatorDirection: direction_t.
+const ResponderDirection: direction_t.
+equation InitiatorDirection <> ResponderDirection.
+type confirmation_info_t [bounded].
+fun ConfirmationInfo(
+  binding_t,epoch_t,attempt_t,direction_t
+): confirmation_info_t [data].
+type confirmation_tag_t [fixed,large].
+proba AdvConfirmationMAC.
+expand SUF_CMA_det_mac(
+  extracted_key_t,
+  confirmation_info_t,
+  confirmation_tag_t,
+  ConfirmationMAC,
+  CheckConfirmation,
+  AdvConfirmationMAC
+).
+
+type confirmation_t [bounded].
+fun Confirmation(
+  epoch_t,attempt_t,confirmation_tag_t
+): confirmation_t [data].
+const ConfirmationFailure: confirmation_t.
+
+param NCandidates.
+
+event InitiatorStagedLocal(
+  NCandidates,binding_t,epoch_t,attempt_t,confirmation_tag_t
+).
+event InitiatorExpectedPeer(
+  NCandidates,binding_t,epoch_t,attempt_t
+).
+event ResponderCommitted(
+  NCandidates,binding_t,epoch_t,attempt_t,confirmation_tag_t
+).
+event ResponderIssued(
+  NCandidates,binding_t,epoch_t,attempt_t,confirmation_tag_t
+).
+event InitiatorVerified(
+  NCandidates,binding_t,epoch_t,attempt_t,confirmation_tag_t
+).
+
+query forall x <= NCandidates, binding:binding_t, epoch:epoch_t,
+  attempt:attempt_t, tag:confirmation_tag_t;
+  event(ResponderCommitted(x,binding,epoch,attempt,tag)) ==>
+  event(InitiatorStagedLocal(x,binding,epoch,attempt,tag)).
+
+query forall x <= NCandidates, binding:binding_t, epoch:epoch_t,
+  attempt:attempt_t, tag:confirmation_tag_t;
+  event(InitiatorVerified(x,binding,epoch,attempt,tag)) ==>
+  event(ResponderIssued(x,binding,epoch,attempt,tag)) &&
+  event(InitiatorExpectedPeer(x,binding,epoch,attempt)).
+
+param NComparisons.
+
+process
+  foreach candidate <= NCandidates do
+    SetupCandidate(
+      binding:binding_t,epoch:epoch_t,attempt:attempt_t
+    ) :=
+      root <-R epoch_root_t;
+      let prk = Extract32(root) in
+      return((epoch,attempt));
+
+      (
+        (Stage() :=
+          let initiator_tag = ConfirmationMAC(
+            ConfirmationInfo(
+              binding,epoch,attempt,InitiatorDirection
+            ),
+            prk
+          ) in
+          event InitiatorStagedLocal(
+            candidate,binding,epoch,attempt,initiator_tag
+          );
+          event InitiatorExpectedPeer(
+            candidate,binding,epoch,attempt
+          );
+          return(Confirmation(epoch,attempt,initiator_tag)))
+      |
+        (foreach comparison <= NComparisons do
+          Accept(value:confirmation_t) :=
+          let Confirmation(value_epoch,value_attempt,value_tag) = value in (
+            let received_info = ConfirmationInfo(
+              binding,value_epoch,value_attempt,InitiatorDirection
+            ) in
+            if value_epoch = epoch &&
+              CheckConfirmation(received_info,prk,value_tag) then (
+              let reply_tag = ConfirmationMAC(
+                ConfirmationInfo(
+                  binding,value_epoch,value_attempt,ResponderDirection
+                ),
+                prk
+              ) in
+              event ResponderCommitted(
+                candidate,binding,value_epoch,value_attempt,value_tag
+              );
+              event ResponderIssued(
+                candidate,binding,value_epoch,value_attempt,reply_tag
+              );
+              return(Confirmation(value_epoch,value_attempt,reply_tag))
+            ) else return(ConfirmationFailure)
+          ) else return(ConfirmationFailure))
+      |
+        (foreach verification <= NComparisons do
+          Verify(value:confirmation_t) :=
+          let Confirmation(value_epoch,value_attempt,value_tag) = value in (
+            if value_epoch = epoch && value_attempt = attempt &&
+              CheckConfirmation(
+                ConfirmationInfo(
+                  binding,value_epoch,value_attempt,ResponderDirection
+                ),
+                prk,value_tag
+              ) then (
+              event InitiatorVerified(
+                candidate,binding,value_epoch,value_attempt,value_tag
+              );
+              return(true)
+            ) else return(false)
+          ) else return(false))
+      )

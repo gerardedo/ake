@@ -1,0 +1,40 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* A prescribed two-take schedule with an additional off-family reveal.
+   The reference answers true for every call. Distinct field constants select
+   a particular off-family transcript.
+   Blocking a required take prevents that answer. No primitive security
+   transformation is used in this structural query. *)
+include(`assumptions/link-replay.ocvl')
+const OriginalFields: transcript_fields_t.
+const ChangedFields: transcript_fields_t.
+equation OriginalFields <> ChangedFields.
+proof { simplify; success }
+equivalence
+  (Witness(c2: chaining_t, trial: salt_t) :=
+      let selected_fields = OriginalFields in
+      let other_fields = ChangedFields in
+      key_seed <-R keypairseed_t;
+      let EncapPair(shared: kem_secret_t, ciphertext: kem_ciphertext_t) =
+        Encap(KEMPublic(key_seed)) in
+      let info = KDFInfo(KEMPublic(key_seed), ciphertext, selected_fields) in
+      let root = DeriveCore(shared, c2, info) in
+      WITH_REPLAY_SECRET(shared1, ciphertext, ciphertext, key_seed) (
+        COMPLETE_LIFE(Life1)
+        WITH_REPLAY_SECRET(shared2, ciphertext, ciphertext, key_seed) (
+          COMPLETE_LIFE(Life2)
+          WITH_BOTH_LIVES
+          WITH_REPLAY_SECRET(other_shared, ciphertext, ciphertext, key_seed)
+          WITH_OTHER_ROOT(other_fields, other_shared)
+          let root1 = DeriveCore(shared1, c2, info) in
+          let root2 = DeriveCore(shared2, c2, info) in
+          let expected = ObserveBase(SessionExpand(root, BaseLabel), trial) in
+          return(ObserveBase(SessionExpand(root1, BaseLabel), trial) = expected &&
+                 ObserveBase(SessionExpand(root2, BaseLabel), trial) = expected &&
+                 TagPrefix(SessionExpand(root1, TagLabel)) = TagPrefix(SessionExpand(root2, TagLabel)) &&
+                 SessionExpand(root1, RefusalLabel) = SessionExpand(root2, RefusalLabel) &&
+                 other_root = DeriveCore(shared, c2,
+                   KDFInfo(KEMPublic(key_seed), ciphertext, other_fields)))
+        )
+      )
+  )
+  (Witness(c2: chaining_t, trial: salt_t) := return(true)).

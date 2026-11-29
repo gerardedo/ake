@@ -1,0 +1,14 @@
+ake
+Copyright 2026 Gerard Edo
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this software except in compliance with the License. A copy of the License is in
+the LICENSE file, and at http://www.apache.org/licenses/LICENSE-2.0.
+
+------------------------------------------------------------------------------
+
+This software depends on, but does not redistribute, the following:
+
+  filippo.io/edwards25519
+  Copyright (c) 2019 Filippo Valsorda. Portions Copyright the Go Authors.
+  BSD-3-Clause license. Fetched as a Go module; not included in this source tree.
