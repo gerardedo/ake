@@ -778,6 +778,63 @@ func TestLinkIdentityFallbackComesBackWhenTheCandidateDies(t *testing.T) {
 	}
 }
 
+// Where the candidate of the peer's new-channel handshake dies unadopted a
+// little before the higher end's identity check is due, and the lower end
+// cannot start another, the higher end does not ask at its check: it asks one
+// rekey timeout after the candidate died, as it does when the candidate
+// outlives the check.
+func TestLinkIdentityFallbackWaitsAfterACandidateThatDiesBeforeTheCheck(t *testing.T) {
+	n := inbandSim(t, nil)
+	low, high := n.lower()
+	due := identityDueOf(high)
+	asked := len(high.asked)
+	answering := false
+	n.answers = func(e *simEnd) bool { return e != low || answering }
+	// The lower end's handshake makes a candidate at the higher end about 45
+	// seconds before the check; the lower end's echoes on it are lost, so it
+	// expires unadopted one rekey timeout later, about 15 seconds before the
+	// check.
+	n.run(due.Add(-46 * time.Second).Sub(n.now))
+	var cand ChannelTag
+	n.fate = func(f *simFrame) (bool, time.Duration) {
+		if f.from == high && f.isAnswer() {
+			copy(cand[:], f.data)
+		}
+		return f.from == low && f.kind == pathRecord && cand != (ChannelTag{}) && bytes.Equal(f.data[:ChannelTagSize], cand[:]), 0
+	}
+	answering = true
+	n.resetBackoff(low)
+	n.run(time.Second)
+	answering, low.canInitiate = false, false
+	if high.l.Status().Candidates == 0 {
+		t.Fatal("the lower end's handshake made no candidate")
+	}
+	var expires time.Time
+	withLock(high.l, func() { expires = high.l.candidates[0].expires })
+	if !expires.Before(due) || !due.Before(expires.Add(linkTimeout)) {
+		t.Fatalf("the candidate expires at %v, not within one rekey timeout before the check at %v", expires, due)
+	}
+	n.run(due.Add(-time.Second).Sub(n.now))
+	if s := high.l.Status(); s.Candidates != 0 {
+		t.Fatalf("the candidate lived to the check: %s", statusString(s))
+	}
+	if len(high.asked) != asked {
+		t.Fatalf("the higher end asked before its check: %v", high.asked[asked:])
+	}
+	n.run(2 * time.Second)
+	if len(high.asked) != asked {
+		t.Fatalf("the higher end asked at its check, within one rekey timeout of the candidate's end: %v", high.asked[asked:])
+	}
+	n.run(linkTimeout)
+	if len(high.asked) == asked {
+		t.Fatalf("the higher end did not ask one rekey timeout after the candidate died: %s", statusString(high.l.Status()))
+	}
+	want := expires.Add(linkTimeout)
+	if got := high.asked[asked]; got.Before(want) || got.After(want.Add(linkResend)) {
+		t.Fatalf("the higher end asked at %v, want one rekey timeout after the candidate died, at %v", got, want)
+	}
+}
+
 // A channel whose Driver cannot be used is destroyed when it is replaced,
 // not kept for receiving.
 func TestLinkUnusableChannelIsNotKept(t *testing.T) {

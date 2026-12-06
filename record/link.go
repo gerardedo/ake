@@ -384,10 +384,12 @@ type LinkOptions struct {
 	// IdentityInterval after its adoption; the other asks only where the
 	// channel has not been replaced 1.25 IdentityInterval after its own
 	// adoption, as when the lower one cannot start a handshake, and then
-	// only while it holds no attempt and no candidate and has taken no
-	// new-channel handshake of the peer's since that adoption, which the
-	// settlement of crossed channels would decide; so the two ends do not
-	// start crossed handshakes at every interval. A probe
+	// only while it holds no attempt and no candidate. Where it has taken a
+	// new-channel handshake of the peer's since that adoption, it leaves the
+	// new channel to that handshake, which the settlement of crossed
+	// channels would decide, and asks no earlier than one RekeyTimeout
+	// after the last candidate of the peer's is gone unadopted; so the two
+	// ends do not start crossed handshakes at every interval. A probe
 	// that passes does not end that seek. Zero means one hour, and a
 	// negative value turns the check off. It has effect only with a Signer,
 	// and it is not part of Digest.
@@ -1685,8 +1687,10 @@ type linkState struct {
 	// no other reason: a rekey that completes ends such a seek (keyed).
 	ageSeek bool
 	// peerShook says a new-channel handshake of the peer's has been taken
-	// since the last adoption: the higher-key endpoint's identity check
-	// then leaves the new channel to that handshake (Tick).
+	// since the last adoption and a candidate of the peer's is held: the
+	// higher-key endpoint's identity check then leaves the new channel to
+	// that handshake (Tick), and comes no earlier than one rekey timeout
+	// after the last candidate is gone unadopted (candidatesGone).
 	peerShook bool
 	// retired are the channels that channels in use replaced, each kept for
 	// receiving until its own time with a Signer (retire), in the order
@@ -2512,18 +2516,26 @@ func (l *Link) dropCandidates(now time.Time, except *linkChannel) {
 }
 
 // candidatesGone follows candidates destroyed unadopted. Where none is left,
-// the peer's new-channel handshake that held back the higher-key endpoint's
-// identity check did not give a channel: the check is armed again for one
-// rekey timeout from now, and a later handshake of the peer's holds it back
-// again.
+// the peer's new-channel handshake did not give a channel, and the peer may
+// start another: the higher-key endpoint's identity check comes no earlier
+// than one rekey timeout from now, whether it came while that handshake was
+// under way and was held back, or is still to come. A later handshake of the
+// peer's holds it back again.
 func (l *Link) candidatesGone(now time.Time) {
 	if len(l.candidates) != 0 || !l.peerShook {
 		return
 	}
 	l.peerShook = false
-	if l.identityHeld && l.current != nil {
+	if l.current == nil {
+		return
+	}
+	again := now.Add(l.timeout())
+	switch {
+	case l.identityHeld:
 		l.identityHeld = false
-		l.identityAt(now.Add(l.timeout()))
+		l.identityAt(again)
+	case !l.lower && l.identityArmed && l.identityDue.Before(again):
+		l.identityAt(again)
 	}
 }
 
@@ -4836,12 +4848,12 @@ func (l *Link) Tick(now time.Time) (LinkOutput, error) {
 	// channel, after the probe, so that a seek a probe began here is one no
 	// probe ends either.
 	// The endpoint with the higher identity key asks only where nothing is
-	// under way toward a new channel: with an attempt or a candidate held,
-	// it looks again one rekey timeout later, and once a new-channel
-	// handshake of the peer's has been taken since the adoption, it leaves
-	// the new channel to the peer, as the settlement of crossed channels
-	// would, until the candidate of that handshake is gone unadopted
-	// (candidatesGone).
+	// under way toward a new channel. With a candidate of the peer's held,
+	// which a new-channel handshake of the peer's taken since the adoption
+	// made, it leaves the new channel to the peer, as the settlement of
+	// crossed channels would, until one rekey timeout after the last such
+	// candidate is gone unadopted (candidatesGone); with an attempt of its
+	// own held, it looks again one rekey timeout later.
 	if l.current != nil && l.identityArmed && !now.Before(l.identityDue) {
 		switch {
 		case l.lower:
