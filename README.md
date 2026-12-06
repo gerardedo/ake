@@ -362,8 +362,9 @@ source to copy and adapt, not an importable or production package.
   signature components and compare ML-KEM-1024, and exercises selected
   public-API refusals and concurrency properties.
 - `formal`: the computational argument, CryptoVerif games, ProVerif models
-  and bounded TLA+ Link and statement-state models, each with a manifest that identifies its
-  checked sources and recorded results where applicable.
+  and bounded TLA+ models of Link convergence, statement state and in-band
+  rekeying, each with a manifest that identifies its checked sources and
+  recorded results where applicable.
 
 ## Verification
 
@@ -397,7 +398,7 @@ source to copy and adapt, not an importable or production package.
   See
   [formal/cryptoverif/README.md](formal/cryptoverif/README.md) and
   [formal/cryptoverif/RESULTS.md](formal/cryptoverif/RESULTS.md).
-- Bounded TLA+ models check the Link's
+- A bounded TLA+ model checks the Link's
   offer/answer/echo/ready/confirmation convergence core for two endpoints and
   any number of attempts, under no message loss, weak fairness for each
   endpoint's starts and timeouts, weak fairness for each message and
@@ -410,6 +411,9 @@ source to copy and adapt, not an importable or production package.
   statement-state model checks the Stage--erase--Activate order, monotonic
   position/receipt transitions and tombstones; controls admit orphan
   activation and rollback and violate their named invariants.
+  The in-band model checks attempt order, work limits, timers and the schedules
+  of the Driver and one local Link, including when its identity check is due.
+  Key secrecy, cryptography and refinement from Go lie outside that model.
 - Twenty-nine ProVerif models cover the documented authentication, secrecy,
   compromise, rollback, envelope, statement and record-control boundaries.
   Some checks are

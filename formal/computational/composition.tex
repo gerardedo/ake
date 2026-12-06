@@ -272,8 +272,11 @@ random-oracle model, a signed-content origin lemma, $\mathsf{KSTATE}^{ib}$ and t
 conformance check of their signatures, and tests of the in-band calls, of the Driver's schedule and
 limits and of the Link's escalation and key age limit. Four CryptoVerif games check selected steps
 of the argument, as stated below, and one structural ProVerif model, \texttt{inband.pv}, keeps the
-four cases of a reveal apart in its ideal symbolic setting; no TLA+ model contains the exchange. The
-second random oracle and the refinement of the implementation remain; so does
+four cases of a reveal apart in its ideal symbolic setting. The bounded TLA+ model in
+\texttt{formal/temporal/} checks the order of attempts, work limits, timers and the schedules of
+the Driver and one local Link, including the Link's identity check. Cryptography, key secrecy and
+refinement from Go lie outside that model. The second random oracle and the refinement of the
+implementation remain; so does
 \cref{ass:inband-extract} for the separate reading of the ML-KEM route without that oracle.
 
 The symbolic models establish their stated structural or bounded claims under
@@ -495,7 +498,9 @@ Admission key, channel instance identifier, in-band cores, signed inputs, transc
 & Section 11 & the in-band methods of the Channel in \texttt{record} and the in-band signer of
 package \texttt{ake} & record KAT of two exchanges and tests of the in-band calls; four CryptoVerif
 games on the rekey input, on the admission key and identifier and on the signed inputs; structural
-\texttt{inband.pv}; no temporal model \\
+\texttt{inband.pv}; bounded TLA+ checks of attempt order, work limits, timers and scheduling by
+the Driver and local Link, including its identity check. Cryptography, secrecy and Go refinement
+lie outside the TLA+ model \\
 Driver frames, retransmission, opener and loss count & Section 12 &
 \texttt{record.Driver} & lossy simulation, procedure tests and fuzzing \\
 Link exports, salted roots, tags, refusal and purpose records & Section 13 &

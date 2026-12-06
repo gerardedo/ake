@@ -270,8 +270,12 @@ the result it mechanizes.
   a Gap-DH interface for a group of prime order and curve inputs only; the
   admission key and the channel instance identifier; and the origin of the two
   messages. One ProVerif model keeps the four cases apart as structural checks
-  in its ideal symbolic setting, with the Channel's root taken as given. No TLA+
-  model contains the exchange, and the argument is for a classical adversary.
+  in its ideal symbolic setting, with the Channel's root taken as given.
+  The bounded TLA+ model in `formal/temporal/` checks the order of attempts,
+  limits on work and resends, and the timers and scheduling rules for the
+  Driver and one local Link, including the Link's identity check. It abstracts
+  the cryptography and leaves key secrecy and refinement from Go outside its
+  scope. The computational argument is for a classical adversary.
 - Driver and Link are not mechanically refined from the Go implementation.
   Their executable tests, simulations and symbolic models are supporting
   evidence, not a proof of code equivalence.

@@ -5035,8 +5035,12 @@ PQXDH:
   the admission key and the channel instance identifier and for the origin of
   the two messages. One ProVerif model of that section states the cases of a
   holder of Channel state as structural checks in its ideal symbolic setting,
-  with the Channel's root taken as given; the TLA+ models do not contain the
-  in-band exchange.
+  with the Channel's root taken as given. The bounded TLA+ model in
+  `formal/temporal/` checks the order of in-band attempts, the limits on
+  work, the timers and the schedules of the Driver and the local Link,
+  including when the Link seeks a channel for its identity check. Key
+  secrecy, the cryptographic operations and refinement from Go are outside
+  that model.
 - A directory cannot make an exchange weaker through OTK material. An OTK
   record it alters, or takes from another identity, party, context or
   signed prekey, fails verification, and one it withholds fails
@@ -5569,8 +5573,10 @@ ratchet, rekey, Link-derivation and statement-signature steps mechanically, unde
 statements of the assumptions, which the bullet on them below names; they are
 no independent assessment either. The bounded TLA+ models under
 `formal/temporal/` check a Link convergence abstraction under its explicit
-fairness, delivery and deadline premises and the statement-state abstraction
-under its fenced-authority premise.
+fairness, delivery and deadline premises, the statement-state abstraction
+under its fenced-authority premise and the in-band exchange on an established
+Channel with its Driver and one local Link under its timer, retirement and
+delivery premises.
 
 - Go KATs pin identities, signatures, the four X25519 outputs `DH1` to
   `DH4`, the ML-KEM shared secret, the `IKM` of section 7 that those five
@@ -5649,7 +5655,7 @@ under its fenced-authority premise.
   make and accept the Driver's frames byte for byte.
 - The in-band rekey of section 11 has those vectors, tests of the
   implementation, a handwritten argument in [AKE-COMP], four CryptoVerif games
-  for selected steps of it and one symbolic model, and no temporal model.
+  for selected steps of it, one symbolic model and a bounded TLA+ model.
   That argument is conditional: it takes ML-KEM security or the X25519
   premise for the rekey input, with the derivation of that input modeled
   as a second random oracle on both routes; the
@@ -5669,7 +5675,11 @@ under its fenced-authority premise.
   age limit to sections 12 and 13. Four of the CryptoVerif games of this section
   check selected steps of that argument, as the item on those games says, and
   one ProVerif model states its cases as structural checks, as the item on those
-  models says.
+  models says. The TLA+ model in `formal/temporal/` checks the order of
+  attempts, limits on resends and on work, and the timers of the exchange.
+  It checks when the Driver retries or escalates and when the local Link
+  seeks a channel for its identity check. It abstracts the cryptography and
+  leaves secrecy and refinement from Go outside its scope.
 - `crypto/mlkem` key generation is checked against one NIST ACVP
   key-generation case. In the isolated conformance module, CIRCL is checked
   against one NIST ACVP encapsulation case and then produces a ciphertext for
@@ -5919,8 +5929,11 @@ under its fenced-authority premise.
   retains period zero and restore index zero after use; they violate
   recovered-activation and single-use invariants. It does not model receipt bytes,
   request digests, a database or the Go implementation.
+  A third bounded model follows the in-band exchange of section 11 on an
+  established Channel with its Driver and one local Link; the item on the
+  in-band rekey above says what it checks.
   CI does not run TLC. It checks that `formal/temporal/SHA256SUMS` lists
-  exactly the model, each configuration, the README and the checker with
+  exactly the models, each configuration, the README and the checker with
   their current hashes, and that `formal/temporal/RESULTS.md`, which records
   the run and its state counts, names that manifest.
 - ProVerif 2.05 matched all 408 planned outcomes for this suite across the typed and default untyped modes.
@@ -6015,7 +6028,7 @@ Any change to Suite, labels, field order, framing, key lifecycle, signature
 inputs, KDF inputs, confirmation rules or wire records defines a new
 non-interoperable construction and requires deliberate rebaselining of the
 KATs, the three Python generators, the documentation, the computational
-argument, the CryptoVerif games, the temporal model and the ProVerif models.
+argument, the CryptoVerif games, the temporal models and the ProVerif models.
 The `conformance`
 module independently reconstructs the signed-prekey, one-time-prekey,
 handshake and Envelope statements, all fixed ake-specific composite representatives and

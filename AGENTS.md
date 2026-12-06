@@ -28,8 +28,9 @@ exact limits. When unsure, stop and ask rather than guess.
 - `formal/cryptoverif/` contains the CryptoVerif games, their assumption
   interfaces, the checker, the manifest `SHA256SUMS` and the recorded
   results.
-- `formal/temporal/` contains the bounded TLA+ Link and statement-state models,
-  configurations, checker, manifest `SHA256SUMS` and recorded results.
+- `formal/temporal/` contains the bounded TLA+ models of Link convergence,
+  statement state and in-band rekeying with Driver and local Link scheduling,
+  their configurations, checker, manifest `SHA256SUMS` and recorded results.
 - `formal/computational/` contains the handwritten conditional argument. Its
   TeX and bibliography files are canonical; `ake.pdf` is derived.
 
@@ -282,10 +283,10 @@ exact limits. When unsure, stop and ask rather than guess.
   `SHA256SUMS`, `RESULTS.md` and the manifest digest in `ANALYSIS.md` in the
   same commit. The games' own names
   stay inside that directory, as the note's labels do.
-- Change the model, a configuration or the checker under `formal/temporal/`
-  only together with a run of `check.sh` with TLA+ tools 1.7.3 and updated
-  `SHA256SUMS` and `RESULTS.md`, all in the same commit. The model's own
-  names stay inside that directory.
+- Change a model module, a configuration or the checker under
+  `formal/temporal/` only together with a run of every configuration through
+  `check.sh` with TLA+ tools 1.7.3 and updated `SHA256SUMS` and `RESULTS.md`,
+  all in the same commit. The models' own names stay inside that directory.
 - The internal/reference/ package is illustrative, not production. Keep its stated
   limits accurate; do not present it as a deployable service.
 
@@ -412,9 +413,9 @@ formal/temporal/SHA256SUMS lists the bounded TLA+ models, every configuration,
 its scope README and its checker, and formal/temporal/RESULTS.md names that
 manifest. CI does not run TLC. To reproduce the run, execute
 `TLA2TOOLS_JAR=/path/to/tla2tools.jar ./check.sh` in formal/temporal with
-TLA+ tools 1.7.3 when those files, the Link rules or the statement-state
-contract change. The offline CI
-check requires the manifest to list exactly those files:
+TLA+ tools 1.7.3 when those files, the Link rules, the statement-state
+contract or the modeled in-band exchange and scheduling rules change. The
+offline CI check requires the manifest to list exactly those files:
     cd formal/temporal
     sha256sum -c SHA256SUMS
     expected="$(printf '%s\n' *.tla *.cfg README.md check.sh | sort -u)"

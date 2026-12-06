@@ -789,7 +789,11 @@ attack when durable one-time state is restored.
   it replaced them; erasure; the two composite labels and the ML-DSA context
   apart from the message labels; the lengths of the frames; and the X25519
   encodings a receiver refuses. The Go tests of the `record` package and its
-  vectors cover these (SPEC section 18).
+  vectors cover these (SPEC section 18). The bounded TLA+ model in
+  `formal/temporal/` also checks the order of in-band attempts, work limits,
+  timers and the schedules of the Driver and local Link, including the Link's
+  identity check. Cryptography, secrecy and refinement from Go are outside the
+  temporal model.
 - Most of the record rekey state machine. `rekeyconfirm.pv` covers the
   confirmation exchange: who can make a verification succeed, with the
   attempt value chosen by the attacker. `rekeyprocedure.pv` covers what the
@@ -801,7 +805,7 @@ attack when durable one-time state is restored.
   supersedes a commitment while a lower or equal one is dropped; the
   initiator's activation as the end of its attempts in that epoch; and the
   responder's activation on a record under the committed transition's
-  initiator-to-responder key. The following are not in any model:
+  initiator-to-responder key. The ProVerif models omit the following:
   - a fourth or later attempt in one epoch, and exhaustion of the attempt
     counter; without the bound ProVerif does not terminate on the counter;
   - epochs beyond the first, the epoch field of a confirmation, and

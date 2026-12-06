@@ -1168,4 +1168,8 @@ slot's pending value that its route leaves to the adversary. One ProVerif model,
 keeps the four cases apart as structural checks in its ideal symbolic setting, with the root of a
 Channel taken as a fresh value that its two endpoints hold; it establishes no state premise and has
 no order of attempts, no bound and no handshake, and its README says which pending values it
-expresses. No TLA+ model contains the exchange.
+expresses. The bounded TLA+ model in \texttt{formal/temporal/} checks which attempt can supersede a
+commitment, the limits on resends and work, and timer expiry. It checks when the Driver retries or
+escalates and when a local Link seeks a replacement, including a seek for its identity check. It
+represents authenticated frames by tokens and leaves cryptography, secrecy and refinement from Go
+outside its scope.

@@ -21,9 +21,9 @@ It analyzes the construction and byte layouts described by `SPEC.md`; it is
 not a mechanized proof and does not prove that the Go implementation refines
 the model. Its TeX sources are canonical and its PDF is a derived, committed
 rendering. The reproducible PDF has SHA-256
-`a07e5ce27d5130864af03e2130a519f901a730556871069b2d7354099d844b63`.
+`1de741bc78bd8b564c939570d0a459af0970a1682f230d8635697dbd8487a6a0`.
 Its source-and-PDF manifest has SHA-256
-`8751787c8cbe54caee02ca0a1de933ef3c2424ad0efe503b32a826e93a1241b4`.
+`0767787abc253eda090e03ba2ffad3ced9d0030c589eeaa19c15185db63c0580`.
 
 ## Mechanized computational games
 
@@ -138,6 +138,15 @@ violates its named invariant. It records receipt indices rather than receipt
 bytes or request digests and is not a database or Go refinement proof.
 It also omits the active-key Discard used when Activate committed and its
 reply was lost. The Go provisioning tests exercise that recovery path.
+
+The in-band model starts with one established Channel. It checks matching
+activation histories, authorization, candidate lifetimes, commitment
+persistence, resend and work limits, and Driver escalation. It also checks
+when a local Link requests replacement, resets its key age or retains an old
+receiving channel.
+Progress depends on the service and delivery premises of each configuration.
+The model bounds attempts and epochs and uses tokens for authenticated frames.
+It omits cryptography, two-Link replacement and refinement from Go.
 
 ## Symbolic models
 
@@ -285,7 +294,14 @@ answer being made, which one setting releases for both sides of every exchange
 once its frame is sent, an offer that nobody answers included. It does not
 express a candidate that is discarded or superseded, the derived epoch of an
 answer that is being signed or a disclosure during an answer that is never sent.
-No TLA+ model contains the in-band exchange.
+
+The bounded temporal model follows an offer through confirmation and the first
+records of the next epoch. It allows loss, replay and a signer returning after
+its deadline. Under fair timer service a due responder reservation eventually
+clears even if the signer never returns. A separate recovery check shows that
+the exchange completes after loss of any one original frame when the answer
+operation succeeds, retransmissions arrive and useful receive and resend work
+runs before time advances. Key secrecy and compromise are outside its scope.
 
 Beside the argument, the games and the model, the claim in section 17 rests on
 the argument of section 11 and on the byte conformance and the executable tests.
@@ -341,9 +357,10 @@ prescribed schedule. Extending the simulations to every permitted disclosure
 and Link continuation remains open for the concrete PQ route and the four
 classical routes. The random-oracle and concrete vector-compression classical
 experiments have separate endpoints. Unbounded complete-Link convergence
-with a Go refinement is open; the TLA+ result is a bounded model of the
-offer/answer/echo/ready/confirmation core of two endpoints, conditional on
-the fairness, delivery and deadline premises stated above.
+with a Go refinement remains open. The bounded Link adoption model checks the
+offer/answer/echo/ready/confirmation core of two endpoints under the fairness,
+delivery and deadline premises stated above. The in-band scheduling model
+observes one local Link and leaves the replacement handshake external.
 
 Cryptographic research questions concern the premises themselves: component
 security for the composite profile, the classical routes' random-oracle

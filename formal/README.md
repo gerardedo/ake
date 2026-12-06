@@ -29,6 +29,12 @@ against a holder of the active state that has neither identity key and no use of
 a signer; what a disclosed candidate that the endpoints follow exposes; the
 signer residual; and, given a replacement, secrecy on a channel that replaces
 one, with no handshake: the identity check and the seek after rekeys that abort
-ask for such a channel, and the model has it only once it exists. The temporal
-models do not contain the exchange; the assurance map's section on in-band
-rekeys names what is outstanding.
+ask for such a channel, and the model has it only once it exists.
+
+A bounded temporal model follows the in-band exchange on an established
+Channel. It checks activation, work limits, Driver escalation and local Link
+scheduling, including identity checks and key age. Progress depends on the
+timer, retirement and delivery premises of the selected configuration. The
+model abstracts authenticated bytes and leaves cryptography, the two-Link
+replacement handshake and refinement from Go outside its scope. The assurance
+map's section on in-band rekeys names what is outstanding.
