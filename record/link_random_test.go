@@ -245,10 +245,10 @@ func TestLinkJitterFallsBackAfterCallerReaderFailure(t *testing.T) {
 	systemReader = constantReader(0)
 	defer func() { systemReader = saved }()
 
-	l := &Link{linkState: &linkState{rand: &scriptedReader{steps: []struct {
+	l := &Link{linkState: &linkState{rand: &linkRandom{reader: &scriptedReader{steps: []struct {
 		n   int
 		err error
-	}{{8, failed}}}}}
+	}{{8, failed}}}}}}
 	if got := l.jitter(2 * time.Nanosecond); got != 2*time.Nanosecond {
 		t.Fatalf("jitter after a caller-reader failure = %v, want the system reader's 2ns", got)
 	}

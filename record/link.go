@@ -1265,7 +1265,15 @@ type linkState struct {
 	drvOpt    DriverOptions
 	optDigest LinkOptionsDigest
 	lower     bool // Local < Peer
-	rand      io.Reader
+
+	// rand holds the caller's LinkOptions.Rand, nil without one, made once
+	// by NewLink. It is the one place the Link keeps the reader, behind a
+	// pointer of its own: opts holds none, so that fmt, which follows the
+	// pointer to this state where it prints a copy of a Link, reaches no
+	// field of a reader that is a struct value, such as a generator that
+	// holds its seed inline. Every draw reads it (jitter), and Options
+	// returns the reader from it.
+	rand *linkRandom
 
 	// noUnknownTagProbe turns off the probe that a frame with an unknown tag
 	// starts. Nothing sets it outside this package's tests, which use it to
@@ -1541,12 +1549,19 @@ func NewLink(opts LinkOptions) (*Link, error) {
 	drvOpt.AAD = aad
 	// The replay window in effect, which effective accepted above.
 	window, _, _ := opts.Channel.defaults()
+	var random *linkRandom
+	if opts.Rand != nil {
+		random = &linkRandom{reader: opts.Rand}
+	}
+	// The digest is computed: the options the Link keeps hold no reader,
+	// which random alone holds from here on.
+	opts.Rand = nil
 	l := &Link{linkState: &linkState{
 		opts:      opts,
 		drvOpt:    drvOpt,
 		optDigest: digest,
 		lower:     bytes.Compare(opts.Local[:], opts.Peer[:]) < 0,
-		rand:      opts.Rand,
+		rand:      random,
 		seeking:   true,
 		maxSkip:   uint64(maxSkip),
 		window:    uint64(window),
@@ -1644,6 +1659,12 @@ func fillRandom(r io.Reader, b []byte) error {
 	return nil
 }
 
+// linkRandom holds the LinkOptions.Rand of a Link, a pointer away from the
+// Link's state (linkState.rand).
+type linkRandom struct {
+	reader io.Reader
+}
+
 // jitter returns a duration in [step, 1.5 step]: it reduces one unsigned
 // 64-bit draw modulo one more than half the step in nanoseconds and adds the
 // result to the step, so it never shortens the step. The randomness is the
@@ -1653,7 +1674,7 @@ func (l *Link) jitter(step time.Duration) time.Duration {
 	var b [8]byte
 	if l.rand == nil {
 		systemRandom(b[:])
-	} else if err := fillRandom(l.rand, b[:]); err != nil {
+	} else if err := fillRandom(l.rand.reader, b[:]); err != nil {
 		systemRandom(b[:])
 	}
 	half := step / 2
@@ -3967,6 +3988,9 @@ func (l *Link) Options() LinkOptions {
 	}
 	opts := l.opts
 	opts.Driver.AAD = bytes.Clone(l.opts.Driver.AAD)
+	if l.rand != nil {
+		opts.Rand = l.rand.reader
+	}
 	return opts
 }
 

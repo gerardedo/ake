@@ -163,6 +163,21 @@ func channelSecrets(c *Channel) map[string][]byte {
 	return secrets
 }
 
+// valueReader is a LinkOptions.Rand that is a struct value, not a pointer,
+// and holds its seed inline, as a deterministic generator can: fmt prints
+// its fields wherever it reaches the value, and the seed gives away every
+// draw the reader makes.
+type valueReader struct {
+	seed [32]byte
+}
+
+func (r valueReader) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = r.seed[i%len(r.seed)]
+	}
+	return len(b), nil
+}
+
 // fmt prints a Channel, a Driver and a Link as their names and nothing
 // else, with every verb, also in a slice, a map and a struct: after records
 // in both directions and a staged rekey, none shows a byte of a chain, a
@@ -242,6 +257,24 @@ func TestFmtPrintsAKeyHolderAsItsNameAlone(t *testing.T) {
 		"attempt's link-root export": bytes.Clone(attempting.attempt.base.key[:]),
 		"attempt's refusal key":      bytes.Clone(attempting.attempt.refusalKey[:]),
 	})
+
+	// A Rand reader that is a struct value with its seed inline is held two
+	// pointers deep as well, from NewLink on, and Options still returns the
+	// reader itself.
+	seed := []byte("jitter-reader-seed-marker-012345")
+	var reader valueReader
+	copy(reader.seed[:], seed)
+	randomOptions := linkTestOptions(n.a.party, n.b.party)
+	randomOptions.Rand = reader
+	random, err := NewLink(randomOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(random.Zero)
+	checkNameAlone(t, "Link(…)", random, map[string][]byte{"Rand reader's seed": seed})
+	if got := random.Options().Rand; got != reader {
+		t.Errorf("Options returned a Rand reader of type %T, not the one NewLink was given", got)
+	}
 
 	for _, value := range []any{(*Channel)(nil), (*Driver)(nil), (*Link)(nil)} {
 		if got := fmt.Sprintf("%v", value); got != "<nil>" {
