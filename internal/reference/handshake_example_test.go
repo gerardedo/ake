@@ -13,17 +13,39 @@ import (
 )
 
 // newExamplePair returns two mutually trusting parties; bob has published
-// otks one-time prekeys.
+// otks one-time prekeys. Each party is in closeBoth from the moment it is
+// made, and a step that fails afterwards closes what was made before it.
 func newExamplePair(otks int) (alice, bob *reference.Party, closeBoth func()) {
+	var made []*reference.Party
+	closeBoth = func() {
+		var errs []error
+		for _, p := range made {
+			errs = append(errs, p.Close())
+		}
+		if err := errors.Join(errs...); err != nil {
+			panic(err)
+		}
+	}
+	done := false
+	defer func() {
+		if !done {
+			// The step's panic goes on; an error of Close would hide it.
+			for _, p := range made {
+				_ = p.Close()
+			}
+		}
+	}()
 	dir := reference.NewDirectory()
 	alice, err := reference.NewParty("alice", dir)
 	if err != nil {
 		panic(err)
 	}
+	made = append(made, alice)
 	bob, err = reference.NewParty("bob", dir)
 	if err != nil {
 		panic(err)
 	}
+	made = append(made, bob)
 	if err := alice.Trust("bob", bob.PublicIdentity()); err != nil {
 		panic(err)
 	}
@@ -33,11 +55,8 @@ func newExamplePair(otks int) (alice, bob *reference.Party, closeBoth func()) {
 	if err := bob.Publish(otks); err != nil {
 		panic(err)
 	}
-	return alice, bob, func() {
-		if err := errors.Join(alice.Close(), bob.Close()); err != nil {
-			panic(err)
-		}
-	}
+	done = true
+	return alice, bob, closeBoth
 }
 
 // verifiedPrekeys fetches peerID's bundle with one reserved one-time prekey and
@@ -79,8 +98,12 @@ func verifiedPrekeys(dir *reference.Directory, peerID string, trusted ake.Public
 // was in flight, both name a key the receiver no longer holds. The receiver
 // cannot and need not tell these apart: it drops the envelope without
 // releasing anything. A sender that receives no application acknowledgement
-// sends the content again under a fresh handshake, which reserves a fresh
-// one-time prekey.
+// first retransmits the original envelope unchanged, which needs no new
+// one-time prekey (Example_oneTimeKeySpent). When it sends the content again
+// under a fresh handshake, which reserves a fresh one-time prekey, the
+// receiver may already have acted on the first copy: the content carries a
+// stable application operation identifier that the receiver deduplicates in
+// the same transaction as its effect, unless acting on it twice is harmless.
 func Example_duplicateDelivery() {
 	alice, bob, closeBoth := newExamplePair(4)
 	defer closeBoth()
@@ -203,11 +226,14 @@ func Example_oneTimeKeySpent() {
 }
 
 // Example_keyMismatch shows the reaction to ake.ErrKeyMismatch: refuse, and
-// do not retry blindly. Authenticated material names a different peer or
-// channel than the caller expects. Retrying with the same expectations fails
-// the same way, and adopting whatever the bundle or message claims would
-// discard exactly the binding the check enforces. Treat it as a configuration
-// fault or an attack and correct the trust configuration out of band.
+// do not retry blindly. The bundle or message names a different peer,
+// identity or channel than the caller expects. Bundle.Verify and Accept
+// compare those names before they verify a signature, so the mismatching
+// material is not authenticated and is no reason to change a pin: drop it
+// and keep the pin. Adopting whatever the bundle or message claims would
+// discard exactly the binding the check enforces. Where a local
+// configuration fault is suspected, investigate it with evidence obtained
+// independently of the refused material.
 func Example_keyMismatch() {
 	dir := reference.NewDirectory()
 	bob, err := reference.NewParty("bob", dir)
@@ -343,9 +369,18 @@ func Example_sessionExports() {
 // prekey.ErrGraceActive. Treat it as "retry later", not as a failure: end the
 // grace window on its schedule with DropPreviousSignedPreKey, then rotate. An
 // outstanding rotation or replenishment reports prekey.ErrRotationPending or
-// prekey.ErrReplenishmentPending: finish or abort the pending value, then
-// retry. A caller that did not keep that value gets it again from
-// prekey.Manager.PendingRotation or prekey.Manager.PendingReplenishment.
+// prekey.ErrReplenishmentPending: settle the pending value, then retry. What
+// settles it depends on how it failed, as the package documentation of
+// prekey states: after a failed Stage, Stage again or Abort; after a Publish
+// that failed with prekey.ErrNotPublished and no Publish before it that
+// reached the backend and failed in another way, Publish again or Abort;
+// after a Publish that reached the backend and failed in another way, only
+// Publish again, since the epoch may be public and Abort is refused; after a
+// Publish that returned before calling the backend, whatever was valid
+// before it; after a failed
+// Commit, Commit again or Abort. A caller that did not keep that value gets
+// it again from prekey.Manager.PendingRotation or
+// prekey.Manager.PendingReplenishment.
 func Example_graceActive() {
 	_, bob, closeBoth := newExamplePair(4)
 	defer closeBoth()

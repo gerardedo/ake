@@ -888,6 +888,12 @@ func ExampleCluster_memberStatementSignatures() {
 	ctx := context.Background()
 	cluster, members, err := newThreeMemberStatementCluster(ctx)
 	if err != nil {
+		// Handles that come back with an error are the ones whose teardown
+		// reported a possibly ambiguous failure: they stay with the caller,
+		// which retries it.
+		if cluster != nil {
+			err = errors.Join(err, destroyStatementClusterForTest(ctx, cluster, members))
+		}
 		panic(err)
 	}
 	defer func() {
@@ -896,6 +902,10 @@ func ExampleCluster_memberStatementSignatures() {
 		}
 	}()
 
+	// A production member durably records the key id, the operation id, the
+	// group epoch, the business id and the statement before it signs, and
+	// recovers an ambiguous signing call from that record; the example keeps
+	// them in variables.
 	for senderNumber, sender := range members {
 		groupEpoch := sender.party.GroupKeyID()
 		businessID := fmt.Sprintf("transaction-%d", senderNumber+1)

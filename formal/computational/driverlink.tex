@@ -105,13 +105,126 @@ continued timer calls, a supplied matching handshake and eventual delivery of
 the confirmation and reply plus an authenticated new-epoch record in each
 direction before the relevant state is abandoned.
 
+\paragraph{In-band rekeys of a Driver.}
+A Driver whose Channel has a signer also carries the offer and the answer of \cref{sec:inband},
+unchanged, in frames of kinds \texttt{0x04} and \texttt{0x05}; a Driver without one treats both
+kinds as unknown. For such a Driver the abstraction map also sends the outstanding offer and its
+retransmission time, the answer last sent, the schedule's record count and check time, the two
+limit windows and the count of attempts aborted in a row to the initiator attempt, the
+responder's in-band candidate and timer obligations. A fifth action joins the four above: pass
+an in-band message to the Channel's in-band call, which makes every check of \cref{sec:inband}
+in order, or drop it before that call. The Driver derives no key for the exchange and accepts
+no in-band message by itself. Under the hypothesis of \cref{prop:driver}, read with this map, it
+therefore preserves \cref{thm:inband} as well. The remaining rules of SPEC section 12 for
+in-band rekeys are schedule and resource rules without cryptographic content: only the channel
+initiator starts one, when its schedule makes one due and no attempt is in progress; the same
+offer bytes are retransmitted every resend interval; an exact repeat of an answered offer draws
+the cached answer at most once per resend interval; each endpoint verifies at most four
+signatures per resend interval that turn out not to be its peer's; and the responder makes at
+most one new answer per resend interval.
+
+\begin{proposition}[Bounds on a state holder that blocks]\label{prop:inband-bounds}
+Consider the adversary of \cref{thm:inband} (iii) and (iv): it holds the active state of a
+Channel, no pending value, no identity key and no use of a signer. Assume the Driver refinement
+with the map above, for a Link the in-band rules of $\mathsf{LSTATE}$ below, and time and timer
+calls as item (iii) of the state assumptions of \cref{sec:link} requires.
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item A rekey of either kind that an endpoint completes under the conditions of
+  \cref{thm:inband} (iii) leaves that endpoint on an epoch whose keys the adversary does not
+  hold. To keep reading or forging, the adversary must keep rekeys from completing.
+\item \emph{Two Drivers used by themselves.} An in-band attempt aborts when the timers run at
+  or after its deadline, one rekey timeout after it started, and no reply has verified, or for
+  a local cause that SPEC section 12 lists, such as a failure of the initiator's own signer. No
+  frame from the path aborts it otherwise. The
+  initiator counts the attempts of either kind that it aborted since it last completed a rekey.
+  At the third it reports \texttt{DriverRebuildRequired} and cannot be used further. It gives
+  the same report when, after it activated, it has opened no record of the new epoch for one
+  rekey timeout. Blocking that makes three attempts in a row abort, or that keeps the new
+  epoch's records from the initiator, therefore ends in that report: an outage of the Channel
+  pair until the application rebuilds it from a fresh handshake, whose Channel has an initial
+  anchor of its own where that handshake meets the freshness premise of the core theorem for
+  its own keys. The bound is three counted aborts, and three
+  cases stay outside it. An attempt that a rekey from a handshake withdraws is not counted. When
+  a rekey is due and no epoch or attempt number is left, the schedule stops with no abort and
+  no report, and the pair goes on under its current keys until it is rebuilt. And the bound is
+  none in time or in records: the schedule starts an attempt only when one is due, an aborted
+  in-band attempt delays the next by one whole rekey interval, sealing never waits for a
+  rekey, and every record sealed under the held keys until the pair is rebuilt is the
+  adversary's to read.
+\item \emph{A Link.} At the third attempt in a row that the current channel's initiator
+  aborts, of either kind, that endpoint seeks a new channel beside the current one, which stays
+  in use until another is adopted. An in-band rekey that the peer does not follow ends the
+  channel through its Driver's report. Independently, while \texttt{MaxKeyAge} is not negative,
+  an endpoint seals no application data from the moment the age of the current channel's keys
+  equals \texttt{MaxKeyAge}, zero meaning two hours. The age counts from the adoption of the
+  channel or from the last rekey of either kind that this endpoint completed, and is judged at
+  the latest time the endpoint was given. Hence application data that an endpoint seals under
+  the keys whose state the adversary holds is sealed before the age of those keys reaches
+  \texttt{MaxKeyAge}: after that the endpoint has completed a rekey, adopted a channel or
+  refused to seal. What it seals after a completed rekey is under keys the adversary does not
+  hold by (i). What it seals after an adoption is under such keys where the replacement
+  handshake meets the core theorem's own freshness premise, $\KeyFresh$ with a surviving route
+  and no reveal of its Session or exports; holding no identity key does not give that premise
+  by itself. With a negative \texttt{MaxKeyAge} no such bound in time holds. The bound is on
+  what this endpoint seals. The adversary's copy of a chain reads whatever either endpoint
+  seals under that chain, for as long as that endpoint seals under it, and nothing the other
+  endpoint does revokes the copy. Separately, an endpoint that adopts a new channel keeps the
+  replaced one for receiving, for one rekey timeout $T$ from the latest time after the zero time
+  (the start of the year 1 UTC) that it had been given at the replacement, and at most eight such
+  channels, and delivers the application data that opens on it. On a clock still before the zero
+  time at the replacement the window ends $T$ after the zero time, even where the clock then runs on
+  across it, so one replaced $T$ before the zero time is kept for $2T$; on a clock that never
+  reaches the zero time the window does not end through time at all, and the channel is kept until a
+  ninth displaces it or the endpoint is destroyed. What keeping adds for a holder of the replaced
+  channel's state is acceptance: records that the holder makes under the held receive keys open
+  there until the endpoint destroys the channel, at its deadline, or earlier where a ninth kept
+  channel displaces it or the endpoint is destroyed, or until its receive direction is promoted to
+  an epoch the holder does not have: one a responder had committed to, or one an initiator had
+  activated its sending direction in before the channel was replaced. On such a kept channel of the
+  initiator, whose receiving direction has not yet followed, the receive grace ends acceptance as
+  well: once \texttt{RekeyGrace} authenticated records of the old epoch have opened since its
+  sending direction entered the next epoch, further ones are refused.
+  The new channel's keys are not affected.
+\item \emph{The identity check.} Unless a negative \texttt{IdentityInterval} turns the check
+  off, a Link with a signer also starts a seek for a new channel beside the current one: the
+  lower-key endpoint one interval after it adopted its channel, one hour by default, and the
+  higher-key endpoint that interval and a quarter of it more after its own adoption, 75
+  minutes by default, the quarter rounded down to a whole nanosecond, at least one nanosecond
+  and the sum no more than the longest duration; later where it holds an attempt or
+  a candidate or leaves the new channel to a handshake of its peer. A seek replaces nothing by
+  itself: the channel is replaced when a new one, from a fresh handshake, is adopted, which an
+  adversary on the path can prevent. Item (i) does not need the check. An adoption that follows
+  from it is what replaces a channel whose holder can also use an in-band signer and does not
+  hold the identity key, the signer case of \cref{sec:inband}.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+Item (i) is \cref{thm:inband} (iii) for an in-band rekey and \cref{thm:rekey} with a fresh core
+route for a rekey from a handshake. Items (ii)--(iv) restate rules of SPEC sections 12 and 13 as
+effects of the abstract timer and abort transitions, which the refinement premise and
+$\mathsf{LSTATE}$ assume the implementation realizes. The sealing bound in (iii) is the
+refusal rule alone: only an adoption or a rekey that this endpoint completed resets the age.
+That the keys after a reset are hidden is a separate conclusion with its own premise: (i) for
+a completed rekey, and for an adoption the core theorem for the replacement handshake, whose
+freshness predicate is about that handshake's own keys and routes and is not implied by the
+conditions on the old Channel or by the absence of an identity key.
+\end{proof}
+
+The proposition is no liveness theorem. It claims no completion on any schedule, and up to
+its bounds the adversary goes on reading the epoch whose state it holds. The opening of
+records is not stopped by the key age limit: what the peer seals is bounded by the peer's own
+limit.
+
 \section{Link safety and adoption consistency}
 \label{sec:link}
 
 Link keeps one current channel toward a peer while it admits bounded attempts,
 candidates and held handshakes. It may run an attempted or candidate channel
 beside the current one, but delivers application data only from the current
-channel. This is primarily a distributed-state protocol. Its cryptographic
+channel and, where it has an in-band signer, from the channels the current
+one replaced, which it keeps for receiving only for the time that the in-band item of
+$\mathsf{LSTATE}$ below states. This is primarily a distributed-state protocol. Its cryptographic
 claims reduce to the lower layers; its convergence is not proved here.
 
 \subsection{Link keys and public controls}
@@ -262,6 +375,10 @@ to delegated rekey retransmission. The confirmation fields---\texttt{confirming}
 Finally, \texttt{echoEpoch}, \texttt{echoes}, \texttt{echoesTest},
 \texttt{echoesCarried}, \texttt{echoCredit} and \texttt{hintPending} map to
 the bounded echo budget, peer-progress evidence and deferred probes.
+A Link with an in-band signer holds further state: the replaced channels it keeps for
+receiving, at most eight, the count of rekeys aborted in a row, and the times of its identity
+check and of its keys' age. The projection above does not list those fields; the in-band item
+of $\mathsf{LSTATE}$ below states their rules.
 
 \subsection{Safety invariant by rule group}
 
@@ -296,8 +413,11 @@ failure the implementation attempts one
 authenticated abandoned seal and then destroys the state even if sealing
 fails, for example because the sequence is exhausted. Opening an abandoned
 record proves that the peer gave up that
-channel. Adoption atomically destroys the prior current channel, attempt and
-candidates; candidate application data is never delivered before adoption.
+channel. Adoption atomically destroys the attempt and the candidates and
+ends the prior current channel's use for sending; a Link without an in-band
+signer destroys that channel then, and a Link with one keeps it for receiving
+as the in-band item below says. Candidate application data is never delivered
+before adoption.
 
 \item[Probe, hint and resource control (rules 12--13).]
 A probe passes only on an authenticated ready for its nonce. An unauthenticated
@@ -319,6 +439,33 @@ frames to \texttt{Receive} before \texttt{Tick}; a late authenticated ready
 can therefore confirm first. \texttt{Tick} alone runs timers in the normative
 order and gives a confirmation or probe found more than $T$ overdue one
 further $r$, once. \texttt{Wake} only reports the next due time.
+
+\item[In-band rekeys, identity check and key age (a Link with a signer).]
+Every channel such a Link builds has the signer and verifies the peer's in-band messages against the
+peer identity key the Link is bound to. Whether a signer is present is part of the options digest,
+so a Link with one and a Link without one share no channel. The current channel's Driver runs
+in-band rekeys on its own schedule; an attempt's Driver starts none before its answer has opened,
+and a candidate's starts none. At the third rekey in a row that the current channel's initiator
+aborts, of either kind, that endpoint seeks a new channel beside the current one. A rekey that the
+peer does not follow ends the channel through the Driver's report and rule 1. Unless the identity
+check is turned off, the endpoint seeks a new channel at its interval. Unless \texttt{MaxKeyAge} is
+negative, from the moment the age of the current channel's keys equals it the endpoint seals no
+application data and seeks a new channel beside the current one, which goes on opening records. Only
+an adoption or a rekey that this endpoint completed gives the keys a new age. When an adoption
+replaces the current channel, the endpoint keeps the replaced one for receiving only: until one
+rekey timeout $T$ after the latest time after the zero time that it had been given at the
+replacement, or after the zero time where it had been given none after it, which on a clock that
+never reaches the zero time never comes; at most eight such channels, the one whose time comes first
+being destroyed where a ninth would be kept, and none whose Driver cannot be used. A kept channel
+sends nothing, seals nothing and starts or answers no rekey. A kept channel that had a transition
+under way follows the peer's sending epoch and can still promote its receive direction to that
+epoch: a responder's that had committed to it, with which it never seals, and an initiator's that
+had activated its sending direction, which keeps its staged receive state. Its Driver opens records
+under its tag, and the Link delivers their application data and loss reports and drops a record of
+one of the Link's own types. Such a delivery has the Channel guarantees of the replaced channel's
+own life, with that life's own reveals, and not those of the current channel. These rules add
+timers, seeks, one refusal to seal and this bounded receive-only state. They adopt nothing, confirm
+nothing and mint no peer-origin evidence beyond that of a record opened on a kept channel.
 \end{description}
 
 The invariant follows by induction over rule actions. Admission actions only
@@ -388,7 +535,9 @@ Under $\mathsf{LSTATE}$ and the lower-layer theorems:
   collision; a causal ordering claim additionally pays every fresh prerequisite
   slot as described below; local timeout or eviction is local abandonment only;
 \item application records on the current channel inherit Channel
-  confidentiality, integrity, replay and past-record security;
+  confidentiality, integrity, replay and past-record security; a record that a Link with an
+  in-band signer opens on a replaced channel it keeps for receiving inherits them as a record
+  of that channel's own life, under that life's own freshness conditions;
 \item the Link root and refusal key remain internal under their reserved labels,
   while the tag intentionally reveals its 64-bit prefix and permits traffic
   linkage for the channel; and
@@ -735,8 +884,10 @@ consistency facts, which hold on every schedule.
 Under $\mathsf{LSTATE}$ and outside the losses of \cref{thm:link-safety}:
 \begin{enumerate}[label=(\roman*),leftmargin=*]
 \item each endpoint holds at most one current channel, and only adoption
-  installs one; adoption destroys the previous current channel, the attempt
-  and every candidate;
+  installs one; adoption destroys the attempt and every candidate and ends
+  the previous current channel as the current one, which a Link without an
+  in-band signer destroys and a Link with one keeps, receive-only, for the
+  time that $\mathsf{LSTATE}$ states;
 \item if a responder adopts the candidate whose answer opened on an
   initiator's attempt, and the initiator adopts that attempt, the two adopt
   the same channel: both derive it from the same Session and salt; and
@@ -792,7 +943,10 @@ SPEC section 13 has a responder draw its salt from the system generator, so
 that two lives repeat it with probability $2^{-128}$, and bounds tag equality
 with 8-byte tags and at most ten held by $11\cdot 2^{-64}$ per handshake for
 ideal outputs, hence by $n\cdot 11\cdot 2^{-64}$ over $n$ distinct
-handshakes; section 17 conditions the rollback claim on distinct salts. Both
+handshakes. Those figures are for a Link without an in-band signer. A Link
+with one also holds the tags of the at most eight replaced channels it keeps,
+and the figures are eighteen held and $19\cdot 2^{-64}$ per handshake; $a_g$ in
+$B_{tag\mbox{-}set}$ counts them. Section 17 conditions the rollback claim on distinct salts. Both
 are probabilistic events. Their nonzero lifetime terms are the explicit
 $\varepsilon_{\mathrm{salt}}$ term and, only for a separately instantiated
 fresh tag set, $B_{tag\mbox{-}set}$, whose summands add the derivation

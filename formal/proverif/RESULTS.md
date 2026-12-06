@@ -7,19 +7,19 @@ mechanized games, conformance work and executable tests, see
 ## Recorded run
 
 The suite uses a single ideal hash constructor for Envelope associated data,
-ciphertext and ordinary protocol hashes. ProVerif 2.05 matched all 336 outcomes
-on the current source set, 168 in typed mode and 168 in default untyped mode.
+ciphertext and ordinary protocol hashes. ProVerif 2.05 matched all 408 outcomes
+on the current source set, 204 in typed mode and 204 in default untyped mode.
 
 Current source manifest SHA-256:
 
 ```text
-ae5dc12cab640101d62798b5243438754731e9a1d2f73000a51750041a9097f3
+03461c5a49ca582b0c0dbf5b925df6504196798c1cd7644c77bbb5f4f84c2c0a
 ```
 
 Current replay plan SHA-256:
 
 ```text
-2e315e7cf6c4bdd22f768a25e3f489c333c4c3e76583b5d23e19598ea815aed5
+9c1149767c8917cab17486a159d12c5203d27a2888286f5585d90e8c0b245cbb
 ```
 
 Current shared model library SHA-256:
@@ -28,14 +28,14 @@ Current shared model library SHA-256:
 6c512278f4f1e0a8062788e8b9fcaed7c6d7fda8827ea484ecb1986cc88ad779
 ```
 
-The twenty-eight models contain 88 security queries and 80 reachability guards.
-Of the security queries, 72 hold and sixteen deliberately find attacks at
-documented trust boundaries. Fifty-eight of the holds are structural, bounded
+The twenty-nine models contain 108 security queries and 96 reachability guards.
+Of the security queries, 85 hold and twenty-three deliberately find attacks at
+documented trust boundaries. Seventy-one of the holds are structural, bounded
 or named specializations, leaving fourteen independent positive security
-results. [README.md](README.md) lists the fifty-eight and says what
+results. [README.md](README.md) lists the seventy-one and says what
 "independent" means there.
 
-The current Corsair replay used the ProVerif 2.05 executable with SHA-256
+The recorded replay used the ProVerif 2.05 executable with SHA-256
 `1f9b071deedfc45404fc0f4f05866df968eda11ce71a939914f8bc5943c5a484`.
 The recorded inputs and shared library matched the pinned bytes for every
 result. The Envelope-origin experiment discloses one sender signing seed chosen
@@ -44,6 +44,17 @@ Each choice has its own signing-and-consumption reachability guard. The typed
 and untyped runs each proved origin and injective origin and reconstructed both
 single-component disclosure traces. Each `match` records a completed replay of
 every query in that mode against the current model and library.
+
+The 72 outcomes of `inband.pv` come from a separate replay, which applied the
+plan, input, executable and result checks of `replay.py` to the runs of that
+model. The plan rows of the other models are byte for byte those of the replay
+that produced their outcomes, with the same inputs, arguments, shared library
+and replay driver; that replay was not repeated for them. The run used a
+prebuilt executable and checked three things: its SHA-256, which is the value
+above; the SHA-256 of its source archive, which is the archive digest given
+under "Executables, inputs and checkers"; and the banner the executable prints
+for `-help`, which names ProVerif 2.05. These checks do not show what the
+executable was compiled from.
 
 | Model | Current expectation | Current untyped | Current typed |
 |---|---|---|---|
@@ -56,6 +67,7 @@ every query in that mode against the current model and library.
 | `fs_x25519.pv` | `true false` | match | match |
 | `hndl.pv` | `true` | match | match |
 | `hndl_kemleak.pv` | `false` | match | match |
+| `inband.pv` | `true true true true true true true true true true true true true false false false false false false false false false false false false false false false false false false false false false false false` | match | match |
 | `insider.pv` | `true true false false false` | match | match |
 | `linkabandon.pv` | `true true false false` | match | match |
 | `linkadopt.pv` | `true true true true false false false false` | match | match |
@@ -94,6 +106,15 @@ The expected attacks are:
   once the responder no longer compares attempt numbers;
 - in the rekey procedure, an initiator activating an attempt the responder
   never committed to after both rekey inputs are disclosed;
+- in the in-band rekey, a holder of a Channel's active state reading the epoch
+  whose keys it holds, and a frame of its own making reaching the responder's
+  signature check;
+- an in-band offer of that holder's making accepted by the responder, and the
+  next epoch read, once the holder also has the use of the initiator's in-band
+  signer;
+- the epoch of a disclosed in-band rekey candidate read, from the whole
+  candidate and from its epoch root alone, and the epoch after it read once the
+  whole candidate and the secrets of the further exchange are disclosed;
 - a second opening after rollback restores pre-consumption OTK state;
 - two statement transactions using one XMSS position after rollback restores
   the same authoritative statement state;
@@ -139,7 +160,7 @@ One ProVerif 2.05 executable has SHA-256 digest:
 dc8fd9e7b8e4ecc6697555520196d8658a42c96f434442905d80b1db80cfe344
 ```
 
-A second, independently built ProVerif 2.05 executable has SHA-256 `b095af8ce67d43fa97d81961874b55613d5d8fc87ccec3179964cb8fad2c44a4`. The Corsair build used for the current replay has SHA-256 `1f9b071deedfc45404fc0f4f05866df968eda11ce71a939914f8bc5943c5a484`. All three builds used the same ProVerif 2.05 source archive, SHA-256 `4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4`; the first two also ran the models and independent queries in parallel.
+A second, independently built ProVerif 2.05 executable has SHA-256 `b095af8ce67d43fa97d81961874b55613d5d8fc87ccec3179964cb8fad2c44a4`. The build used for the recorded replay has SHA-256 `1f9b071deedfc45404fc0f4f05866df968eda11ce71a939914f8bc5943c5a484`. All three builds used the same ProVerif 2.05 source archive, SHA-256 `4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4`; the first two also ran the models and independent queries in parallel.
 
 The full `auth.pv` input supplied queries 1–3 in untyped mode and 1–4 in
 typed mode. The remaining authentication queries, plus all four queries of
@@ -175,11 +196,13 @@ the description the three share.
 A changed shared model must therefore trigger explicit review of every mirror.
 It also compares the description of a Link's exchange that seven models
 share. For the three Envelope roles it checks the one intended ciphertext-selection difference and compares the remaining logic.
-After these static checks it runs every model whole with default settings
-and compares each result with the model's expectation. That is not how
-these results were produced, and it is not expected to finish for
-`auth.pv`, `envelopecross.pv` or `unconfirmed.pv`; `replay.py` is the
-reproduction of record.
+After these static checks it runs every model whole with default settings and
+compares each result with the model's expectation. That is not how these results
+were produced, and it is not expected to finish for `auth.pv`,
+`envelopecross.pv` or `unconfirmed.pv`; `replay.py` is the reproduction of
+record. A run that names those three in `FORMAL_SKIP` leaves them out and
+finishes: such a run matched the expectation of each of the other twenty-six
+models in both modes.
 
 To check or execute the replay plan with ProVerif 2.05, run from the
 repository root.

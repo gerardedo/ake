@@ -111,7 +111,8 @@ expand_model()
 	source=$1
 	output=$2
 	case "$output" in
-	*/core-auth-ed.ocv | */core-auth-mixed-ed.ocv)
+	*/core-auth-ed.ocv | */core-auth-mixed-ed.ocv | \
+	*/core-rekey-inband-origin-ed.ocv)
 		m4 -DED_ROUTE -I . "$source" >"$output"
 		;;
 	*) m4 -I . "$source" >"$output" ;;
@@ -307,7 +308,7 @@ CHAINING_BOUND
 done
 
 # Pin the entire probability clause in each expanded consumer. The
-# producer's two oracle bodies come from the same m4 interface (the five
+# producer's two oracle bodies come from the same m4 interface (the six
 # protocol consumers substitute only their existing 32/48-byte types).
 root_bound_matches()
 {
@@ -388,12 +389,41 @@ expect_proved core-rekey-carried-route 2 "$bit"
 run_model core-rekey-input-route core-rekey-input-route.m4.ocv
 expect_proved core-rekey-input-route 2 "$bit"
 
+# The in-band rekey: its input on each of the two routes, at both endpoints
+# of an exchange family, the admission key and the instance identifier
+# beside the other expansions of a root, and the origin of the two signed
+# messages through each signature component.  The note states these results
+# for a classical adversary, so no run uses pq.ocvl.
+inband_input='secrecy of answer_input'
+inband_initiator='secrecy of initiator_input'
+inband_common='event(InputsDiffer) ==> false'
+for route in kem dh; do
+	case "$route" in
+	kem) inband_source=core-rekey-inband-input-kem.ocv ;;
+	dh) inband_source=core-rekey-inband-input-dh.m4.ocv ;;
+	esac
+	run_model "core-rekey-inband-input-$route" "$inband_source"
+	expect_proved "core-rekey-inband-input-$route" 3 "$inband_input"
+	expect_proved "core-rekey-inband-input-$route" 3 "$inband_initiator"
+	expect_proved "core-rekey-inband-input-$route" 3 "$inband_common"
+done
+
+run_model core-rekey-inband-admit core-rekey-inband-admit.m4.ocv
+expect_proved core-rekey-inband-admit 5 'secrecy of carried_secret'
+expect_proved core-rekey-inband-admit 5 'secrecy of withheld_admit_key'
+expect_proved core-rekey-inband-admit 5 'secrecy of withheld_instance_id'
+
+run_model core-rekey-inband-origin core-rekey-inband-origin.m4.ocv
+expect_proved core-rekey-inband-origin 2
+run_model core-rekey-inband-origin-ed core-rekey-inband-origin.m4.ocv
+expect_proved core-rekey-inband-origin-ed 2
+
 run_model statement-forward-secure statement-forward-secure.ocv
 expect_proved statement-forward-secure 1
 
 for consumer in core-root-extract32-consumer core-root-extract32-consumer-pq \
 	core-rekey-carried-route core-rekey-input-route core-rekey-confirmation \
-	core-link-rollback-pq core-link-salt-trial; do
+	core-rekey-inband-admit core-link-rollback-pq core-link-salt-trial; do
 	if ! root_bound_matches "$work/$consumer.ocv" ||
 		! grep -q '^Applying equivalence root_extract32 ' "$work/$consumer.log" ||
 		! grep '^RESULT Proved ' "$work/$consumer.log" | grep 'AdvRootInner(' | grep -q 'AdvRootOuter('; then
@@ -418,13 +448,16 @@ record_control root-bound-weakened "$root_direct"
 # prove" line that contains query.  CryptoVerif lists every unproved query
 # on that one line, in no fixed order, so query is matched as a substring,
 # and that substring must occur in exactly one "RESULT Proved" line of the
-# base run, so it names one query.  The two random-oracle deletions name an
-# equivalence, and auth-injective-before-take names the query its own edit
-# creates, so for those three it must occur in none.  Only the two
-# random-oracle deletions may instead end in a failed cryptographic
-# transformation, and the last transformation the run attempted must be
-# the equivalence that query names.  Any other outcome, including a syntax
-# error, fails the checker.
+# base run, so it names one query.  Three random-oracle deletions come
+# before a Gap-DH step that needs the oracle step: classical-no-rom,
+# accepted-fs-no-rom and inband-dh-no-rom.  They name that equivalence, and
+# auth-injective-before-take names the query its own edit creates, so for
+# those four it must occur in none.  Only those three deletions may instead
+# end in a failed cryptographic transformation, and the last transformation
+# the run attempted must be the equivalence that query names.  The fourth
+# random-oracle deletion, inband-kem-no-rom, has no step after it and is
+# held to the rule of every other control.  Any other outcome, including a
+# syntax error, fails the checker.
 expect_unproved_edit()
 {
 	name=$1
@@ -436,13 +469,15 @@ expect_unproved_edit()
 		exit 1
 	fi
 	# The query must name exactly one query of the base, all of which the
-	# base proved. The random-oracle deletions name an equivalence, and
-	# auth-injective-before-take names the query its own edit creates, so
-	# for those three the base must prove no query that the text names.
+	# base proved. The three random-oracle deletions before a Gap-DH step
+	# name an equivalence, and auth-injective-before-take names the query
+	# its own edit creates, so for those four the base must prove no query
+	# that the text names.
 	named=$(grep '^RESULT Proved ' "$work/$base.log" |
 		grep -c -F -e "$query" || :)
 	case "$name" in
-	classical-no-rom | accepted-fs-no-rom | auth-injective-before-take)
+	classical-no-rom | accepted-fs-no-rom | inband-dh-no-rom | \
+	auth-injective-before-take)
 		wanted=0 ;;
 	*) wanted=1 ;;
 	esac
@@ -494,7 +529,7 @@ expect_unproved_edit()
 		esac
 	fi
 	case "$name" in
-	classical-no-rom | accepted-fs-no-rom)
+	classical-no-rom | accepted-fs-no-rom | inband-dh-no-rom)
 		tried=$(grep -F -e 'Trying equivalence ' "$work/$name.log" |
 			sed -n '$p')
 		if [ "$status" -eq 2 ] &&
@@ -802,6 +837,95 @@ for route in core-rekey-carried-route core-rekey-input-route; do
 		'crypto ind_cpa(SealEpochRecord)'
 done
 
+# The in-band input: each route's assumption and each route's oracle step
+# are deleted in turn.  The X25519 route's oracle deletion stops at the
+# Gap-DH step that needs it, as the two classical ones do.
+gdh_xdh='gdh(XDH)'
+expect_unproved inband-kem-no-kem core-rekey-inband-input-kem \
+	"$inband_input" 'crypto ind_cca2(Encap)'
+expect_unproved inband-kem-no-rom core-rekey-inband-input-kem \
+	"$inband_input" 'crypto rom(InbandKDF)'
+expect_unproved inband-dh-no-gdh core-rekey-inband-input-dh \
+	"$inband_input" 'crypto gdh(XDH)'
+expect_unproved inband-dh-no-rom core-rekey-inband-input-dh \
+	"$gdh_xdh" 'crypto rom(InbandKDF)'
+# With the binding or the instance identifier taken out of the transcript, a
+# completion on the answer core of a slot that differs from the offer slot
+# in that one field returns that slot's input.  Channels may share a
+# binding, so each field is taken out by itself.  With another X25519 value
+# in the completion's derivation, the two endpoints of a family differ.
+for route in kem dh; do
+	expect_unproved_edit "inband-$route-transcript-without-binding" \
+		"core-rekey-inband-input-$route" "$inband_input" \
+		-e 's/Transcript(answer_binding, answer_instance,/Transcript(NoBinding, answer_instance,/' \
+		-e 's/Transcript(binding, instance,/Transcript(NoBinding, instance,/'
+	expect_unproved_edit "inband-$route-transcript-without-instance" \
+		"core-rekey-inband-input-$route" "$inband_input" \
+		-e 's/Transcript(answer_binding, answer_instance,/Transcript(answer_binding, NoInstance,/' \
+		-e 's/Transcript(binding, instance,/Transcript(binding, NoInstance,/'
+	expect_unproved_edit "inband-$route-initiator-other-secret" \
+		"core-rekey-inband-input-$route" "$inband_common" \
+		-e 's/XDH(completed_public, offer_scalar)/XDH(XDHBase, offer_scalar)/'
+done
+# Without the correctness of ML-KEM nothing in the X25519 game relates the
+# secret the offer slot decapsulates to the one the answer slot encapsulated.
+expect_unproved_edit inband-dh-no-kem-correctness core-rekey-inband-input-dh \
+	"$inband_common" \
+	-e '/^equation forall seed: kem_seed_t, coins: kem_coins_t;$/,/^  EncapSecret(KEMPublic(seed), coins)\.$/d'
+
+# The admission key derived at a chain seed's input, and the instance
+# identifier at the carried secret's, hand that secret to the adversary.
+# The admission key derived at the identifier's input is the identifier.
+i2r_seed='secrecy of i2r_seed'
+carried_secret='secrecy of carried_secret'
+withheld_admit_key='secrecy of withheld_admit_key'
+expect_unproved inband-admit-no-extract-root core-rekey-inband-admit \
+	"$i2r_seed" 'crypto root_extract32'
+expect_unproved inband-admit-no-expand-root core-rekey-inband-admit \
+	"$i2r_seed" 'crypto prf(ExpandRoot)'
+expect_unproved_edit inband-admit-key-at-chain-input core-rekey-inband-admit \
+	"$i2r_seed" \
+	-e 's/ExpandRoot(prk, AdmitInput(binding, epoch))/ExpandRoot(prk, ChainInput(I2RDirection, epoch))/'
+expect_unproved_edit inband-admit-instance-at-carried-input \
+	core-rekey-inband-admit "$carried_secret" \
+	-e 's/ExpandRoot(prk, InstanceInput(binding))/ExpandRoot(prk, CarriedInput(binding))/'
+expect_unproved_edit inband-admit-key-at-instance-input \
+	core-rekey-inband-admit "$withheld_admit_key" \
+	-e 's/ExpandRoot(prk, AdmitInput(binding, epoch))/ExpandRoot(prk, InstanceInput(binding))/'
+
+# An offer signed without its binding or without its instance identifier is
+# accepted where that field differs, and so is an answer; an answer signed
+# without the offer it answers is accepted for another offer.  With the two
+# signing domains exchanged, an answer signature is accepted as an offer's.
+offer_origin='event(OfferAccepted('
+answer_origin='event(AnswerAccepted('
+expect_unproved inband-origin-no-ml core-rekey-inband-origin \
+	"$offer_origin" 'crypto uf_cma(MLSign) signer_ml'
+expect_unproved inband-origin-no-ed core-rekey-inband-origin-ed \
+	"$offer_origin" 'crypto uf_cma(EdSign) signer_ed'
+expect_unproved_edit inband-origin-without-sha512-collision \
+	core-rekey-inband-origin "$offer_origin" \
+	-e 's/RepresentativeFrame(SHA512Digest/RepresentativeFrame(UncheckedSHA512Digest/g'
+expect_unproved_edit inband-origin-offer-without-binding \
+	core-rekey-inband-origin "$offer_origin" \
+	-e 's/OfferInput(binding, instance, offer)/OfferInput(NoBinding, instance, offer)/g'
+expect_unproved_edit inband-origin-offer-without-instance \
+	core-rekey-inband-origin "$offer_origin" \
+	-e 's/OfferInput(binding, instance, offer)/OfferInput(binding, NoInstance, offer)/g'
+expect_unproved_edit inband-origin-answer-without-binding \
+	core-rekey-inband-origin "$answer_origin" \
+	-e 's/AnswerInput(binding, instance, offer, answer)/AnswerInput(NoBinding, instance, offer, answer)/g'
+expect_unproved_edit inband-origin-answer-without-instance \
+	core-rekey-inband-origin "$answer_origin" \
+	-e 's/AnswerInput(binding, instance, offer, answer)/AnswerInput(binding, NoInstance, offer, answer)/g'
+expect_unproved_edit inband-origin-answer-without-offer \
+	core-rekey-inband-origin "$answer_origin" \
+	-e 's/AnswerInput(binding, instance, offer, answer)/AnswerInput(binding, instance, NoCore, answer)/g'
+expect_unproved_edit inband-origin-exchanged-domains \
+	core-rekey-inband-origin "$offer_origin" \
+	-e '/SignOffer(/,/event OfferSigned/s/OfferInput(binding, instance, offer)/AnswerInput(binding, instance, offer, offer)/' \
+	-e '/SignAnswer(/,/event AnswerSigned/s/AnswerInput(binding, instance, offer, answer)/OfferInput(binding, instance, answer)/'
+
 statement_origin='forall input: statement_input_t; event(PeriodAccepted(input)) ==> event(PeriodSigned(input))'
 expect_unproved statement-no-xmss-unforgeability statement-forward-secure \
 	"$statement_origin" 'crypto uf_cma(XMSSSign)'
@@ -863,6 +987,11 @@ grep '^RESULT Proved secrecy of next_rekey_secret' \
 grep "^RESULT Proved $bit" "$work/core-rekey-input-route.log"
 grep '^RESULT Proved secrecy of next_rekey_secret' \
 	"$work/core-rekey-input-route.log"
+for name in core-rekey-inband-input-kem core-rekey-inband-input-dh \
+	core-rekey-inband-admit core-rekey-inband-origin \
+	core-rekey-inband-origin-ed; do
+	grep '^RESULT Proved ' "$work/$name.log"
+done
 grep '^RESULT Proved forall .*PeriodAccepted' \
 	"$work/statement-forward-secure.log"
 
@@ -904,12 +1033,12 @@ main_positives=$(awk 'END {print NR}' "$work/positives.log")
 main_mutations=$(awk 'END {print NR}' "$work/controls.log")
 positives=$((main_positives + 8))
 mutations=$((main_mutations + 22))
-if [ "$positives" -ne 46 ]; then
-	echo "ERROR: expected 46 positive configurations, ran $positives" >&2
+if [ "$positives" -ne 51 ]; then
+	echo "ERROR: expected 51 positive configurations, ran $positives" >&2
 	exit 1
 fi
-if [ "$mutations" -ne 134 ]; then
-	echo "ERROR: expected 134 negative controls, ran $mutations" >&2
+if [ "$mutations" -ne 159 ]; then
+	echo "ERROR: expected 159 negative controls, ran $mutations" >&2
 	exit 1
 fi
 echo "CryptoVerif 2.13 proved all models and selected PQ configurations with pq.ocvl;" \

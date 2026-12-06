@@ -90,9 +90,13 @@ func fieldIsExported(field *ast.Field) bool {
 
 // byteArraysWithoutText parses the source of the package in dir, test files
 // aside, and returns, sorted, the names of the types it declares as a byte
-// array of fixed size, and a description of each fixed-size byte array
-// that has no text form. Such a type has one when it has a MarshalText
-// method on its value and an UnmarshalText method on its pointer.
+// array of fixed size, or as an exported struct whose one field, not
+// exported, is such an array, written in place or as a type the package
+// declares (a wire value whose bytes encoding/json would otherwise not
+// write at all), and a description of each fixed-size byte
+// array that has no text form. Such a type has one when it has a
+// MarshalText method on its value and an UnmarshalText method on its
+// pointer.
 //
 // It looks for a fixed-size byte array without one where encoding/json
 // writes it or the API hands it over:
@@ -116,6 +120,9 @@ func byteArraysWithoutText(t *testing.T, dir string, secret []string) (arrays, p
 		t.Fatal(err)
 	}
 	declared := map[string]bool{}
+	// wrappers are the exported structs whose one field is not exported, by
+	// name, with the type of that field.
+	wrappers := map[string]ast.Expr{}
 	marshal, unmarshal := map[string]bool{}, map[string]bool{}
 	structs := map[string]*ast.TypeSpec{}
 	type place struct {
@@ -200,6 +207,8 @@ func byteArraysWithoutText(t *testing.T, dir string, secret []string) (arrays, p
 					params := typeParams(typeSpec.TypeParams)
 					if isFixedByteArray(typeSpec.Type) {
 						declared[typeSpec.Name.Name] = true
+					} else if field, isWrapper := wrappedField(typeSpec); isWrapper {
+						wrappers[typeSpec.Name.Name] = field
 					}
 					switch typ := typeSpec.Type.(type) {
 					case *ast.StructType:
@@ -224,6 +233,13 @@ func byteArraysWithoutText(t *testing.T, dir string, secret []string) (arrays, p
 					}
 				}
 			}
+		}
+	}
+	// A wrapper counts once every type is known: its field may be of an
+	// array type declared later in the source.
+	for name, field := range wrappers {
+		if ident, isIdent := field.(*ast.Ident); isFixedByteArray(field) || (isIdent && declared[ident.Name]) {
+			declared[name] = true
 		}
 	}
 	for name := range declared {
@@ -324,6 +340,71 @@ func isFixedByteArray(expr ast.Expr) bool {
 	return isIdent && (element.Name == "byte" || element.Name == "uint8")
 }
 
+// wrappedField returns the type of the one field of spec, when spec declares
+// an exported struct with one field and that field is not exported.
+func wrappedField(spec *ast.TypeSpec) (ast.Expr, bool) {
+	structure, isStruct := spec.Type.(*ast.StructType)
+	if !isStruct || !spec.Name.IsExported() || len(structure.Fields.List) != 1 {
+		return nil, false
+	}
+	field := structure.Fields.List[0]
+	if len(field.Names) != 1 || field.Names[0].IsExported() {
+		return nil, false
+	}
+	return field.Type, true
+}
+
+// The text-form guard finds an exported struct that wraps one field that is
+// not exported, of a fixed-size byte array written in place or of an array
+// type the package declares, in either order of declaration: one without a
+// text form is reported, one with a text form is not, and a struct wrapping
+// anything else is no byte value.
+func TestTextFormGuardFindsWrappedByteArrays(t *testing.T) {
+	dir := t.TempDir()
+	const source = `package synthetic
+
+// Named comes before the array type it wraps and has no text form.
+type Named struct{ digest Digest }
+
+type Digest [48]byte
+
+func (d Digest) MarshalText() ([]byte, error) { return nil, nil }
+
+func (d *Digest) UnmarshalText([]byte) error { return nil }
+
+// Literal wraps an array written in place and has no text form.
+type Literal struct{ frame [8]byte }
+
+// Texted wraps the array type and has a text form.
+type Texted struct{ digest Digest }
+
+func (w Texted) MarshalText() ([]byte, error) { return nil, nil }
+
+func (w *Texted) UnmarshalText([]byte) error { return nil }
+
+// Other wraps a string.
+type Other struct{ value string }
+`
+	if err := os.WriteFile(filepath.Join(dir, "synthetic.go"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arrays, problems := byteArraysWithoutText(t, dir, nil)
+	if want := []string{"Digest", "Literal", "Named", "Texted"}; !slices.Equal(arrays, want) {
+		t.Errorf("the guard finds the byte values %v, want %v", arrays, want)
+	}
+	reported := strings.Join(problems, "\n")
+	for _, name := range []string{"Named", "Literal"} {
+		if !strings.Contains(reported, name+" in ") {
+			t.Errorf("the guard does not report %s, which has no text form: %v", name, problems)
+		}
+	}
+	for _, name := range []string{"Texted", "Digest", "Other"} {
+		if strings.Contains(reported, name+" in ") {
+			t.Errorf("the guard reports %s: %v", name, problems)
+		}
+	}
+}
+
 // fixedSizeSecrets are the methods whose results may be bare fixed-size
 // byte arrays: secrets handed out for use at once, which no wire, restore
 // or stored form holds as they are returned.
@@ -347,7 +428,7 @@ func TestFixedSizeByteValuesHaveATextForm(t *testing.T) {
 			"OneTimePreKeyDigest", "PublicIdentity", "SessionBinding", "StatementCreationID", "StatementDigest",
 			"StatementKeyID", "StatementOperationID", "StatementPublicKey", "X25519PrivateKey", "X25519PublicKey",
 		},
-		"record": {"ChannelTag", "ConfirmationTag", "LinkOptionsDigest"},
+		"record": {"ChannelTag", "ConfirmationTag", "InbandAnswer", "InbandOffer", "LinkOptionsDigest"},
 		"prekey": {"BatchID"},
 	}
 	for dir, known := range want {

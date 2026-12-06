@@ -102,9 +102,16 @@ func channelEpochs(c *record.Channel) string {
 // direction; a receiving direction promotes when the peer's first new-epoch
 // record authenticates. The responder's ActivateRekey refuses with
 // ErrRekeyState until the initiator's first new-epoch record has arrived:
-// wait for it. Until both directions of both endpoints have promoted,
-// StageRekey and AddRekeyCandidate refuse with ErrRekeyState and leave the
-// offered Session unconsumed: wait for traffic in both directions, then rekey.
+// wait for it. Each endpoint's next rekey step checks that endpoint's own
+// state only. The initiator's StageRekey refuses with ErrRekeyState until
+// its receiving direction has promoted, that is until a record of the
+// current epoch from the responder has authenticated. The responder's
+// AddRekeyCandidate refuses with ErrRekeyState while its receiving direction
+// has promoted to an epoch it has not activated, and succeeds once it has
+// activated, whether or not the initiator has promoted yet; no confirmation
+// names that candidate before the initiator stages its next attempt. Both
+// refusals leave the offered Session unconsumed: wait for traffic in both
+// directions, then rekey.
 //
 // A responder that has answered the initiator's confirmation is committed:
 // its AbortRekey refuses with ErrRekeyCommitted. If the initiator withdraws
@@ -127,20 +134,32 @@ func Example_recordRekeyState() {
 		bobRecords.Zero()
 	}()
 
-	// stageBoth stages one fresh handshake on both ends and exchanges alice's
-	// confirmation and bob's reply. A deployment sends both values through
-	// the still-active authenticated channel. Afterwards alice may activate
-	// and bob is committed. It returns the attempt number both values carry.
+	// stageBoth stages one fresh handshake on both ends and hands alice's
+	// confirmation and bob's reply over directly. Its handshake states no
+	// purpose: one call runs both ends, so bob knows it is a rekey (see
+	// EstablishConfirmedSessions). A deployment carries both
+	// values between the endpoints. They are public and prove themselves,
+	// and the record package prefers sending them unsealed, outside the
+	// record sequence, as a Driver does, so that a lost value is sent again
+	// as it was ("Carrying the confirmations" in its documentation); sealing
+	// them in records of the still-active epoch is a choice an application
+	// may make instead. Afterwards alice may activate and bob is committed.
+	// It returns the attempt number both values carry.
 	stageBoth := func() uint32 {
 		aliceNext, bobNext, _, err := reference.EstablishConfirmedSessions(alice, bob, "rekey")
 		if err != nil {
 			panic(err)
 		}
+		// A refusal leaves the offered Session unconsumed and the caller's,
+		// so each refusal zeroes what is still the example's.
 		confirmation, err := aliceRecords.StageRekey(aliceNext)
 		if err != nil {
+			aliceNext.Zero()
+			bobNext.Zero()
 			panic(err)
 		}
 		if err := bobRecords.AddRekeyCandidate(bobNext); err != nil {
+			bobNext.Zero()
 			panic(err)
 		}
 		reply, err := bobRecords.AcceptRekeyConfirmation(confirmation)

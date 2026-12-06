@@ -12,10 +12,10 @@ import "edo.dev/ake"
 
 `ake` is a Go library for hybrid asynchronous authenticated key exchange with
 mandatory ML-DSA-87 + Ed25519 composite authentication, independent X25519
-identity keys, and X25519 + ML-KEM-1024 one-time prekeys. Its
-optional `record` package adds in-memory symmetric ratcheting, replay
-protection, coordinated rekeying, and link recovery. The root package also
-offers an optional, stateful service for publicly verifiable application
+identity keys, and X25519 + ML-KEM-1024 one-time prekeys. Its optional `record`
+package adds in-memory symmetric ratcheting, replay protection, coordinated
+rekeying, identity-signed in-band rekeys, and link recovery. The root package
+also offers an optional, stateful service for publicly verifiable application
 statements: every signature requires ML-DSA-87, Ed25519, and a forward-secure
 XMSS component.
 
@@ -186,12 +186,21 @@ Important limits:
   does not provide deniability.
 - The root package is an AKE, not a messaging protocol. The `record` package
   adds an in-memory symmetric ratchet, replay window and coordinated rekey, but
-  no automatic DH ratchet, metadata protection, transparency service or durable
-  state. A restarted process performs a fresh handshake.
-- Rekeying restores record confidentiality only when the fresh handshake and
-  the carried rekey secret have not both been compromised. It does not repair a
-  compromised endpoint or identity key; see the `record` package documentation
-  and SPEC §17.
+  no per-message DH ratchet, metadata protection, transparency service or
+  durable state, and without an in-band signer nothing in it rekeys by itself. A
+  restarted process performs a fresh handshake.
+- Rekeying restores record confidentiality only when the rekey input, from a
+  fresh handshake or an in-band exchange, and the carried rekey secret have not
+  both been compromised. It does not repair a compromised endpoint or identity
+  key; see the `record` package documentation and SPEC §17. A `record.Driver` or
+  `record.Link` that is given an in-band signer also rekeys by itself, on a
+  schedule, while a channel carries traffic. The rekey input of such a rekey
+  comes from a fresh X25519 + ML-KEM-1024 exchange that both identity keys sign
+  in place of a handshake: a party that holds a channel's state and can sign as
+  neither endpoint cannot produce one, so each such rekey that completes heals
+  the channel against it, and one that also holds an endpoint's identity key, or
+  can use its in-band signer, is not shut out by such a rekey (SPEC §11 and
+  §17).
 - Key erasure is best effort in Go.
 - Statement signatures are transferable notary-style evidence, not trusted
   time, threshold signing, or a wallet policy. They require a durable,
@@ -239,9 +248,10 @@ flow is:
 
 1. The responder creates an identity, a signed prekey and signed hybrid OTK
    records, stores their private halves durably and publishes the public bundle.
-2. The initiator verifies the bundle and OTK against an identity it already
-   trusts, calls `Initiate`, and seals the first record with the returned
-   `Session`.
+2. The initiator verifies the bundle against an identity it already trusts,
+   then reserves one OTK record, which the directory hands to no other
+   initiator, verifies it against that bundle, calls `Initiate`, and seals
+   the first record with the returned `Session`.
 3. The responder calls `Accept`, then opens that first record through the
    returned `PendingSession`. The OTK is consumed before a session is released.
 4. The initiator confirms the responder by opening its first reply. For ongoing
@@ -251,9 +261,12 @@ flow is:
 Statement signing is a separate service. The signer prepares an independent
 hybrid statement key, publishes its opaque private state through a
 `StatementBackend`, and distributes the identity-certified public certificate.
-Verifiers pin the initial certificate with `VerifyStatementKey`. Each call to
-`SignStatement` uses a durable application operation id; an exact retry returns
-the same committed signature instead of consuming another XMSS leaf. A
+Verifiers check the initial certificate with `VerifyStatementKey`, durably
+store the `StatementKeyPin` of the key it returns, and recreate the key from
+that pin with `VerifyPinnedStatementKey`. Each call to `SignStatement` uses an
+application operation id that is durable, with the key id and the exact
+statement, before the first call; an exact retry returns the same committed
+signature instead of consuming another XMSS leaf. A
 rotation uses `SignStatementSuccessor`, and verifiers accept it with
 `VerifyStatementSuccessor` before replacing their durable `StatementKeyPin`.
 The signed statement contains whatever timestamp or transaction fields the
@@ -261,13 +274,21 @@ application chooses, but the signature itself supplies neither trusted time nor
 transaction semantics.
 
 Complete runnable examples are in [example_test.go](example_test.go),
+[example_reservation_test.go](example_reservation_test.go), which delivers
+one first message to concurrent `Accept` calls,
 [example_envelope_test.go](example_envelope_test.go),
 [persistence_example_test.go](persistence_example_test.go),
 [record/example_test.go](record/example_test.go),
+[record/example_channel_test.go](record/example_channel_test.go),
+[record/example_driver_test.go](record/example_driver_test.go),
 [record/example_link_test.go](record/example_link_test.go),
 [prekey/example_test.go](prekey/example_test.go), and
-[prekey/example_accept_test.go](prekey/example_accept_test.go). The complete
-statement-signature flow and its illustrative in-memory backend are in
+[prekey/example_accept_test.go](prekey/example_accept_test.go). In-band rekeys
+are shown on Channels whose caller keeps the limits on in-band work
+(`ExampleChannel_inbandRekey`), by Drivers (`ExampleDriver_inbandRekey`) and by
+Links (`ExampleLink_inbandRekey`), and a Link's key age limit in
+`ExampleLinkOptions_maxKeyAge`. The complete statement-signature flow and its
+illustrative in-memory backend are in
 [example_statement_test.go](example_statement_test.go); production statement
 backends must additionally make the durability, fencing, erasure, and backup
 promises in `StatementBackend` and SPEC section 20. The three-member composition
@@ -303,7 +324,12 @@ of shared group encryption with independent, attributable statement keys is in
 - **Records.** A `Session` supplies authenticated encryption but no ordering or
   replay protection. Use `record.Link` unless the application deliberately
   manages `record.Driver` or `record.Channel` itself. Both endpoints use the
-  same level.
+  same level. For in-band rekeys, give each endpoint's own `Identity` as its
+  in-band signer, `record.LinkOptions.Signer` or `record.ChannelOptions.Signer`,
+  at both endpoints or at neither: two Links that differ in it refuse each
+  other's handshakes with `record.ErrOptionsMismatch`, and a Driver without one
+  does not answer its peer's in-band rekeys, whose attempts abort until three in
+  a row report `record.DriverRebuildRequired`.
 - **Errors.** The package comments give an action for every sentinel. Drop
   unauthenticated input without telling the peer which error occurred.
 - **Statement state.** `StatementBackend` is authoritative security state, not
@@ -325,13 +351,13 @@ source to copy and adapt, not an importable or production package.
 - `ake` (root): identities, prekeys, bundles, handshakes, sessions, envelopes,
   forward-secure statement signatures, wire encoding and persistence.
 - `record`: authenticated records, replay and ordering, symmetric ratchets,
-  coordinated rekey, Drivers and Links.
+  coordinated rekey, identity-signed in-band rekeys, Drivers and Links.
 - `prekey`: checked signed-prekey rotation and OTK replenishment.
 - `internal/reference`: repository-only illustrative integrations: a managed
-  prekey/store lifecycle, a confirmed record channel, a pair of links with
-  their handshakes and timers, acknowledged in-order delivery over a link, an
-  envelope sent to a managed recipient and a group-control example. It is not
-  public API or a production service.
+  prekey/store lifecycle, a confirmed record channel rekeyed by handshake or
+  in-band, a pair of links with their handshakes and timers, acknowledged
+  in-order delivery over a link, an envelope sent to a managed recipient and a
+  group-control example. It is not public API or a production service.
 - `conformance`: a separate module that uses CIRCL to reproduce the ML-DSA-87
   signature components and compare ML-KEM-1024, and exercises selected
   public-API refusals and concurrency properties.
@@ -342,22 +368,27 @@ source to copy and adapt, not an importable or production package.
 ## Verification
 
 - Known-answer vectors cover the handshake, Envelope, initial session records,
-  record channels, Driver frames, Link frames, and the evolving XMSS key and
-  statement framing. Separate Python generators
-  re-derive the classical and record-layer values in CI; the handshake script
-  takes ML-DSA and ML-KEM values from the fixture.
+  record channels, Driver frames, Link frames, the in-band rekey's derivations,
+  signed messages and frames, and the evolving XMSS key and statement framing.
+  Separate Python generators re-derive the classical and record-layer values in
+  CI; the handshake script takes ML-DSA and ML-KEM values from the fixture, and
+  the record script takes the ML-DSA-87 components of the in-band identities and
+  signatures, and the X25519 public values, ML-KEM-1024 values and shared
+  secrets of each in-band exchange, as inputs that Go tests reproduce.
 - The conformance module reconstructs all three handshake signed statements in
-  each of the seven cases. It also reconstructs statement-key certificates,
-  ordinary statement signatures, and successor authorization; CIRCL and the
-  standard library verify their static components, while an independent
-  RFC 8391 verifier checks XMSS.
+  each of the seven cases, and the signed messages of both in-band rekey cases
+  of the record vectors, whose ML-DSA-87 components CIRCL reproduces under the
+  in-band labels and refuses under the handshake's, the other kind's or an empty
+  context. It also reconstructs statement-key certificates, ordinary statement
+  signatures, and successor authorization; CIRCL and the standard library verify
+  their static components, while an independent RFC 8391 verifier checks XMSS.
 - ML-KEM-1024 key generation is checked against one NIST ACVP key-generation
   case. The independent CIRCL implementation, itself checked against one NIST
   ACVP encapsulation case, must interoperate with this implementation in both
   directions.
 - Fixed signature-refusal vectors, malformed-wire tests, persistence models,
   race tests, fuzz targets and concurrency tests exercise the Go implementation.
-- Twenty-eight CryptoVerif games prove selected handshake, Session-record,
+- Thirty-two CryptoVerif games prove selected handshake, Session-record,
   ratchet, rekey, Link-derivation and statement-signature steps in the
   computational model, each
   with a bound that CryptoVerif derives from the interfaces the game names.
@@ -379,7 +410,7 @@ source to copy and adapt, not an importable or production package.
   statement-state model checks the Stage--erase--Activate order, monotonic
   position/receipt transitions and tombstones; controls admit orphan
   activation and rollback and violate their named invariants.
-- Twenty-eight ProVerif models cover the documented authentication, secrecy,
+- Twenty-nine ProVerif models cover the documented authentication, secrecy,
   compromise, rollback, envelope, statement and record-control boundaries.
   Some checks are
   structural or bounded, and the models verify the construction rather than the

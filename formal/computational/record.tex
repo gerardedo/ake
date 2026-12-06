@@ -165,10 +165,17 @@ that shares a hidden carried secret, and its rekey input is an ordinary query
 input. Let $c_k$ be a deterministic cap, fixed before execution, on the
 fresh Session handles consumed at transition $k$ of the target's Channel by
 either endpoint, counting initiator attempts and responder candidates over
-the whole epoch. It also caps the queries under one carried key at that
-transition. Then $|\mathcal F_k(t)|\leq c_k$ and
+the whole epoch, and with them the answer slots and completions of in-band
+exchanges (\cref{sec:inband}). It also caps the queries under one carried key
+at that transition. An in-band source is an exchange family, a pair of an
+offer slot and an answer slot in the binding and instance identifier of the
+target Channel, and a reduction selects both before execution; with caps
+$c^o_k$ and $c^a_k$ on the offer slots and the answer slots, at the
+transition, of every life with that binding and identifier, set
+$f_k=c_k+c^o_kc^a_k$, which is $c_k$ for a Channel without an in-band signer.
+Then $|\mathcal F_k(t)|\leq f_k$ and
 \[
- |\mathcal A(t)|\leq|\mathcal F_{init}(t)|+\sum_{0\leq k<e}c_k .
+ |\mathcal A(t)|\leq|\mathcal F_{init}(t)|+\sum_{0\leq k<e}f_k .
 \]
 Several source Sessions and aborted, superseded or successful classes
 proposing one epoch are distinguished only at the anchor, where the fresh
@@ -220,10 +227,12 @@ targets use the same finite-slot conversion.
 For a plain Channel or Driver target with initial source family $p_{init}$, let
 \[
  \varepsilon_{\mathrm{init,plain}}(t,p_{init})
- \leq \varepsilon_{\mathrm{root}}(p_{init})+3\varepsilon_{\mathrm{expand}}+
+ \leq \varepsilon_{\mathrm{root}}(p_{init})+5\varepsilon_{\mathrm{expand}}+
        \varepsilon_{\mathrm{hash}}
 \]
-cover the root and its three distinct initial expansions; its HASH term,
+cover the root and its five distinct initial expansions: the two directional seeds, $Q_0$,
+the admission key $AK_0$ and the public channel instance identifier of \cref{sec:admit}, which
+every Channel derives, with or without an in-band signer. Its HASH term,
 outside the bridge, charges collisions of public binding and context hashes
 and is the continuation's collision charge of \cref{lem:rekey-coll}. For a
 Link target
@@ -236,7 +245,7 @@ salt-derived root at the predeclared first use of that salt class. Then
  \varepsilon_{\mathrm{init,link}}(t,p_{init})
  \leq \varepsilon_{\mathrm{link\mbox{-}bridge}}(t,p_{init})+
        \varepsilon_{\mathrm{link\mbox{-}salt}}(t)+
-       3\varepsilon_{\mathrm{expand}}+\varepsilon_{\mathrm{hash}}.
+       5\varepsilon_{\mathrm{expand}}+\varepsilon_{\mathrm{hash}}.
 \]
 For a target in epoch $e$, the spine of its owning life is the sequence
 $\kappa_0,\dots,\kappa_{e-1}$ of derivation classes that life activated,
@@ -311,7 +320,8 @@ is paid once per anchor, not once per class or per path.
 
 Let $\varepsilon_{\mathrm{expand,dir}}$ be the EXPAND advantage for one
 hidden root $R_e$, replacing its directional seeds with its confirmation
-tags answered as sibling queries. Let $w_e(a)$ be the number of classes at
+tags and its admission key $AK_e$ (\cref{sec:admit}) answered as sibling
+queries. Let $w_e(a)$ be the number of classes at
 transition $e-1$ whose carried or fresh input descends from the anchor:
 $w_e(a)=1$ when $e=0$, $w_e(a)\leq2$ when $a=(e-1,s)$, and otherwise
 $w_e(a)\leq2c_{e-1}$. The terminal level is partitioned by the class
@@ -440,7 +450,8 @@ between the anchor and the target epoch does not.
        +N_{\mathrm{seal}}2^{-256}\bigr),
   \end{aligned}
   \]
-  with $|\mathcal A(t)|\leq|\mathcal F_{init}(t)|+\sum_{k<e}c_k$ and
+  with $|\mathcal A(t)|\leq|\mathcal F_{init}(t)|+\sum_{k<e}f_k$, where
+  $f_k=c_k+c^o_kc^a_k$ counts the exchange families of an in-band transition as pairs, and
   $\sum_aw_e(a)\leq|\mathcal A(t)|\max(1,2c_{e-1})$, reading $c_{-1}=0$. The bound is
   polynomial: each of the $|\mathcal A(t)|$ continuations has at most $e$
   old-input hops and at most $\max(1,2c_{e-1})$ terminal classes; there is
@@ -476,7 +487,7 @@ $\sum_{t\in\mathcal T_{KR}}B_{KR}(t)$.
 \begin{proof}
 Fix the target's anchor partition $a$; the admissibility mask, which is zero
 outside the partition and on every stale trace, is common to every hybrid.
-For $(\bot,p_{init})$ replace $R_0$ and its three labeled expansions. For
+For $(\bot,p_{init})$ replace $R_0$ and its five labeled expansions. For
 $(k,s)$ keep every value that does not descend from $s$ concrete, replace the
 reserved rekey input $H_k$ of $s$ by \cref{lem:record-export}, and apply the
 fresh-input game of \cref{lem:rekey-combiner} with the single key $H_k$,
@@ -582,3 +593,99 @@ peer. More than \texttt{MaxSkip} consecutive missing positions stops that
 direction until missing records arrive unchanged, the pair rekeys with
 confirmations carried outside the record sequence, or it is rebuilt.
 This is an availability property, not a failure of \cref{thm:channel}.
+
+\subsection{Admission key and channel instance identifier}
+\label{sec:admit}
+
+Every Channel derives two further values under its epoch roots, whether or not it was given
+an in-band signer; only a Channel with a signer uses them (SPEC section 11, ``In-band rekey'').
+A reveal of a Channel's complete secret state therefore returns the admission key of its
+epoch, and of each candidate or staged transition, for a Channel without a signer as well.
+With the binding $B$ of \cref{sec:rekey} and the labels
+$L_{ad}$ and $L_{ci}$ of \cref{ass:symmetric},
+\begin{align*}
+ AK_e&=D(R_e,\operatorname{AAD}(L_{ad},B,\langle e\rangle_{32}),32),\\
+ CID&=D(R_0,\operatorname{AAD}(L_{ci},B),32).
+\end{align*}
+$R_0$ is the root the Channel is keyed with, which for a Link's channel is the salt-derived root
+of \cref{sec:link}. $AK_0$ and $CID$ are derived with the other initial expansions before $R_0$
+is erased, and $AK_{e+1}$ with the directional seeds of epoch $e+1$ before $R_{e+1}$ is erased; a
+responder candidate holds its $AK_{e+1}$ beside its retained root. When the first local direction
+enters epoch $e+1$, $AK_e$ is erased with $Q_e$ and $AK_{e+1}$ takes its place. $CID$ is public,
+constant for the life of the Channel and never sent. The admission key $AK_e$ keys the admission
+tags of the two in-band messages of epoch $e$ and nothing else. With $F$ the HMAC-SHA384 of
+\cref{sec:rekey},
+\[
+\begin{aligned}
+ \tau&=\operatorname{left}_{256}(F(AK_e,\lambda\concat body)),\\
+ \lambda&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}offer\mbox{-}v1}
+   \text{ for an offer},\\
+ \lambda&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}answer\mbox{-}v1}
+   \text{ for an answer},
+\end{aligned}
+\]
+where $body$ is the message's core followed by its signature (\cref{sec:inband}). The two labels
+have different lengths and every body has one length, so the tagged input of an offer is never
+that of an answer.
+
+\begin{lemma}[Admission and instance separation]\label{lem:admit-sep}
+Take the EXPAND game of \cref{ass:symmetric} on its domain with the two framed inputs above.
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item Every hop of \cref{thm:channel,lem:rekey-root,thm:rekey} that replaces the expansions of a
+  hidden root $R_e$ keeps its bound, with $\varepsilon_{\mathrm{expand}}$ taken on that domain,
+  against an adversary that is also given $CID$, every admission tag and, through a reveal, $AK_e$
+  itself. The factor 5 of $\varepsilon_{\mathrm{init,plain}}$ and
+  $\varepsilon_{\mathrm{init,link}}$ contains the charges for $AK_0$ and $CID$, and
+  $\varepsilon_{\mathrm{expand,dir}}$ counts $AK_e$ among the siblings of a root $R_e$ with
+  $e>0$. Both hold for every Channel, since every Channel derives the two values.
+\item After such a hop $AK_e$ and, for $e=0$, $CID$ are uniform and independent of each other,
+  of the directional seeds, of $Q_0$ and of every confirmation tag. For $e>0$, $AK_e$ is
+  independent of $Q_e$ as well, which is the other half of the combiner output and no expansion
+  of $R_e$. A reveal of $AK_e$ and knowledge of $CID$ therefore leave every target of
+  \cref{thm:channel,thm:rekey} eligible.
+\item Let $R_e$ stay hidden through the event under an eligible anchor $a$ of
+  \cref{thm:channel} for a target $t$ of that life in epoch $e$, and let the adversary not be
+  given $AK_e$. A message whose tagged bytes no
+  holder of $AK_e$ tagged passes the tag check with probability at most
+  \[
+   B_{\mathrm{epoch}}(e,t,a)+w_e(a)\bigl([e>0]\varepsilon_{\mathrm{expand,dir}}
+   +\varepsilon_{\mathrm{prf}}(1,q_\tau)+q_g2^{-256}\bigr),
+  \]
+  where $q_\tau$ caps the tags issued and checked under $AK_e$ and $q_g$ the messages checked.
+  The factor $w_e(a)$ is that of \cref{thm:channel}: for $e>0$ the anchor reaches up to $w_e(a)$
+  classes at transition $e-1$, the life activates one of them after their outputs are
+  observable, and the terminal continuation is summed over the class as it is there.
+  This bounds admission work and nothing else. No other result of this note uses it, and it
+  says nothing against a party that holds $AK_e$, which is Channel state.
+\item Let $m$ Channel lives of one binding have initial roots that are independent, uniform
+  and hidden up to the derivation of their identifiers, each under its own bridge or salt hop.
+  Write $\varepsilon_{\mathrm{cid}}(m)$ for the probability that two of their identifiers are
+  equal. It is at most the sum of those lives' root-replacement and EXPAND losses plus
+  $\binom{m}{2}2^{-256}$. Lives made from one root, as in the rollback of
+  \cref{prop:record-rollback}, have one identifier. For roots that are disclosed before that
+  derivation or chosen under adversarial influence, equal identifiers under distinct roots are a
+  collision of a 256-bit truncation of HKDF-SHA384, for which this note states no premise.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+$\operatorname{AAD}$ frames each field with its length, so the two inputs begin with the
+four-byte length of their label, while a raw direction label begins with an ASCII letter; the
+labels $L_R$, $L_C$, $L_{ad}$ and $L_{ci}$ are pairwise distinct. The two inputs are therefore
+points of the full-domain game that no other derivation under $R_e$ uses, and the reduction of
+each hop asks for them as it asks for a confirmation sibling. It gives out $CID$, computes
+every admission tag with the $AK_e$ it obtained, and returns $AK_e$ on a reveal. That is (i). In
+the ideal game the outputs at distinct points are independent and uniform, and for $e>0$ the
+halves $R_e$ and $Q_e$ of a replaced combiner output are independent
+(\cref{lem:rekey-combiner}), which gives (ii). For (iii), the continuation of the anchor makes
+the expansions of $R_e$ uniform, so $AK_e$ is a uniform key that is used only for admission tags;
+one HMAC-PRF hop makes the tags of distinct inputs independent uniform values, the two tag labels
+keep the inputs of an offer and of an answer distinct, and each check of a 32-byte tag that was
+not issued succeeds with probability $2^{-256}$. For (iv), stop the experiment at the derivation
+of the second identifier of a pair, replace each root and its expansions, and compare
+independent uniform 32-byte values.
+\end{proof}
+
+The admission tag is a filter for parties without Channel state. The origin of an in-band
+message rests on its signature (\cref{lem:inband-origin}) and never on the tag, which a party
+that holds the Channel's state computes.

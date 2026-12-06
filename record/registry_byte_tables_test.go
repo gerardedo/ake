@@ -106,7 +106,9 @@ func TestRegistryByteTablesAreTheImplementationAndTheVectors(t *testing.T) {
 		{registryByte(frameControl), fmt.Sprintf("control frame, %d bytes; direction %s confirmation, %s reply", controlFrameSize, registryByte(controlConfirmation), registryByte(controlReply)), "section 12"},
 		{registryByte(frameAnswer), "answer, a Link's only", "section 13"},
 		{registryByte(frameRefusal), "refusal, a Link's only", "section 13"},
-		{reservedBytes(frameRecord, frameControl, frameAnswer, frameRefusal), "reserved", ""},
+		{registryByte(frameInbandOffer), "in-band offer, with an in-band signer only", "sections 11 and 12"},
+		{registryByte(frameInbandAnswer), "in-band answer, with an in-band signer only", "sections 11 and 12"},
+		{reservedBytes(frameRecord, frameControl, frameAnswer, frameRefusal, frameInbandOffer, frameInbandAnswer), "reserved", ""},
 	})
 	checkRegistryRows(t, "Record types (sections 12 and 13)", [][]string{
 		{registryByte(driverData), "application data", "the application's plaintext", "section 12"},
@@ -168,6 +170,10 @@ func TestRegistryByteTablesAreTheImplementationAndTheVectors(t *testing.T) {
 		{"a Link's abandoned record", vector.Link.AbandonedFrame, ChannelTagSize, frameRecord, -1},
 		{"a Link's refusal", vector.Link.RefusalFrame, ChannelTagSize, frameRefusal, -1},
 		{"a Link's control frame", vector.Link.ControlFrame, ChannelTagSize, frameControl, int(controlConfirmation)},
+		{"a Driver's in-band offer", vector.Driver.InbandOfferFrame, 0, frameInbandOffer, -1},
+		{"a Driver's in-band answer", vector.Driver.InbandAnswerFrame, 0, frameInbandAnswer, -1},
+		{"a Link's in-band offer", vector.Link.InbandOfferFrame, ChannelTagSize, frameInbandOffer, -1},
+		{"a Link's in-band answer", vector.Link.InbandAnswerFrame, ChannelTagSize, frameInbandAnswer, -1},
 	} {
 		encoded := decodeKATBytes(t, frame.hex)
 		if len(encoded) <= frame.at || encoded[frame.at] != frame.kind {

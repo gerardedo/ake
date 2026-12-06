@@ -737,7 +737,7 @@ func TestSpecificationLinkSentencesAreWhatTheImplementationDoes(t *testing.T) {
 // Tick to the order of this table, and the test below holds the table to
 // the text of Tick and the specification to the table.
 var linkTickParts = []struct{ part, spec, code string }{
-	{"driver", "the timers of the current channel's Driver", "l.current.drv.Tick(now)"},
+	{"driver", "the timers of the current channel's Driver", "c.drv.tickStep(now)"},
 	{"deadlines", "whose time has passed are destroyed", "l.expire(now)"},
 	{"attempt", "an attempt that remains has its handshake retransmitted or its echo resent", "if a := l.attempt; a != nil {"},
 	{"rekey", "the handshake of a rekey is retransmitted", "if l.rekeyHS != nil {"},

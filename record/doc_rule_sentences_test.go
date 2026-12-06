@@ -268,7 +268,7 @@ func TestRuleTwoRekeyAbortAndPositionSentencesAreWhatTheImplementationDoes(t *te
 		{"Where no request stood, such a start is the request whose time the application's word made come \\(rule 3\\): it (draws its delay from the step at its start|draws no delay) and (charges itself|charges nothing)", []string{drawn, none}},
 	})
 	checkStatedNumbers(t, "record/doc.go", foldDocument(t, "doc.go"), []statedNumber{
-		{`LinkRekeyAborted is reported to the call that caused it, which is normally the (\w+) of the goroutine that runs the timer`, []string{rekeyAbortedReportedBy(t)}},
+		{`LinkRekeyAborted is in the first output the Link makes after the abort, which is normally that of the (\w+) of the goroutine that runs the timer`, []string{rekeyAbortedReportedBy(t)}},
 		{`A Link that holds a channel( and no attempt| and an attempt|) when it refuses such a handshake tests that channel with a probe`, []string{refusedHandshakeProbes(t)}},
 	})
 	checkStatedNumbers(t, "record/link.go", foldDocument(t, "link.go"), []statedNumber{

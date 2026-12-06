@@ -49,7 +49,7 @@
 
 \title{Conditional Security Analysis of \textsf{ake-pq-v1}}
 \author{The \ake{} project maintainers}
-\date{Project technical note, November 2026}
+\date{Project technical note, December 2026}
 
 \begin{document}
 \maketitle
@@ -83,7 +83,13 @@ public pad state and the same outer compression assumption as the handshake.
 We then compose the consumed record export with the directional symmetric
 ratchet and rekey construction, give a refinement argument for Driver, and
 combine cryptographic separation with state safety and adoption consistency
-for Link. Unbounded convergence of the complete Link is not proved here: it
+for Link. For the identity-signed in-band rekey we argue its rekey input from
+ML-KEM security or from the X25519 assumption, with its derivation modeled as
+a second random oracle on both routes, the presence of its two messages in
+the signing log of the peer identity from a surviving signature component
+under their own labels, and, separately, what a holder of a Channel's state
+can do in each of four reveal cases. Unbounded convergence of the complete
+Link is not proved here: it
 is a distributed-state property for which the specification records a bounded
 temporal abstraction, tests and seeded schedule search.
 For rollback we conditionally reduce each selected Link-base gap to two
@@ -156,15 +162,23 @@ Theorem~\ref{thm:channel}). The rekey combiner reduces to the multi-user PRF
 security of HMAC-SHA384 and to SHA-384 collision resistance
 (Lemma~\ref{lem:rekey-combiner}; Lemma~\ref{lem:rekey-root};
 Theorem~\ref{thm:rekey}); its collision term is of birthday type and is
-charged once per continuation (Lemma~\ref{lem:rekey-coll}). The
+charged once per continuation (Lemma~\ref{lem:rekey-coll}). The in-band rekey
+input uses that combiner and a second random oracle for its derivation on
+both routes, ML-KEM and SDH-X25519 (Definition~\ref{def:inband-kdf};
+Lemma~\ref{lem:inband-input}); Assumption~\ref{ass:inband-extract} serves
+only a separate reading (Remark~\ref{rem:inband-concrete}). A surviving
+signing component puts its messages in the peer's signing log
+(Lemma~\ref{lem:inband-origin}); that an honest endpoint signed them also
+needs a signer no other party used (Theorem~\ref{thm:inband}). The
 rollback ledger sums selected-family, surviving-route Link-base gaps
 (Assumption~\ref{ass:mlink-root}); the two general fork-aware core
 switches and the unrestricted ideal-center mask coupling of
 Lemma~\ref{lem:rb-leaf} remain premises. STORE, which also bounds
 the KEM-family population used for secrecy,
 erasure, independent cryptographic randomness and $\mathsf{RSTATE}$,
-$\mathsf{KSTATE}$ and $\mathsf{LSTATE}$ are operational or inductive
-premises; the KEM correctness term remains symbolic, with FIPS~203's rate
+$\mathsf{KSTATE}$, its in-band extension $\mathsf{KSTATE}^{ib}$ and
+$\mathsf{LSTATE}$ are operational or inductive premises; the KEM
+correctness term remains symbolic, with FIPS~203's rate
 used only as a heuristic estimate that also assumes the specified rounding
 noise distribution, and Driver and Link rest on the refinement premise of
 Proposition~\ref{prop:driver}. None is discharged merely by the executable

@@ -945,7 +945,9 @@ direction. Successful construction consumes and zeroes the Session so the
 same root cannot be used to restart another channel at epoch and sequence
 zero. `EpochRoot_0` is erased after deriving the two directional chains and
 `RekeySecret_0`; retaining it would make erased epoch-0 message keys
-derivable again.
+derivable again. Before it is erased it also gives the admission key of
+epoch 0 and the channel instance identifier, two values of the in-band
+rekey, which section 11 defines ("In-band rekey").
 
 The 32-byte record root is the input keying material. Extract computes a
 48-byte PRK as HMAC-SHA384 under a 48-byte all-zero salt. All labels for
@@ -1150,13 +1152,13 @@ rekey across it.
 An application whose transport can lose more than `MaxSkip` records in a row
 MUST retransmit sealed records or rebuild the Channel pair from a fresh
 handshake when a direction stops, or accept that the direction stays stopped
-until the next rekey. It MUST NOT start a rekey because records were refused
-as too far ahead: that refusal is decided on a header nobody has
-authenticated, and each rekey costs a one-time prekey. With `StrictOrder`,
-one lost record
-stops the direction until that exact record arrives, or until the next
-rekey; `StrictOrder` is for transports that deliver every record in order,
-and under it a rekey across a stopped direction passes over a hole that
+until the next rekey. It MUST NOT start a rekey because records were refused as
+too far ahead: that refusal is decided on a header nobody has authenticated, and
+each rekey costs work at both ends, a one-time prekey for a rekey from a
+handshake and a signed exchange for an in-band one. With `StrictOrder`, one lost
+record stops the direction until that exact record arrives, or until the next
+rekey; `StrictOrder` is for transports that deliver every record in order, and
+under it a rekey across a stopped direction passes over a hole that
 `StrictOrder` would otherwise never pass.
 
 ## 11. Rekey and rebuilding
@@ -1165,15 +1167,20 @@ This section defines how a Channel pair moves to keys from a fresh
 handshake: the derivation, the procedure and its rules, and what
 distinguishes a rekey from building a new pair. It is the only normative
 statement of the rekey procedure; the Go documentation describes the calls
-that carry it out and refers here for the rules.
+that carry it out and refers here for the rules. "In-band rekey" defines a
+second source of the rekey input, an exchange that the two endpoints sign
+with their identity keys and carry themselves, under the same procedure.
 
 ### Rekey derivation
 
 Rekey is a staged transition driven by a fresh authenticated AKE Session with
 the same role and stable Session binding. Rekey handshakes MUST be initiated by
 the channel's original initiator, one attempt at a time, and the application
-carries out the steps in the order given under "Rekey procedure". Each
-endpoint derives the next epoch from the fresh Session as follows:
+carries out the steps in the order given under "Rekey procedure". An
+in-band rekey has no such Session: an exchange of its own gives its
+`RekeyInput`, and everything below `RekeyInput` in these formulas is the
+same for it ("In-band rekey"). Each endpoint derives the next epoch from
+the fresh Session, or for an in-band rekey from that exchange, as follows:
 
 ```text
 RekeyInput = the export of FreshSession under "ake-record-rekey-input-v1",
@@ -1205,14 +1212,18 @@ RekeyConfirmation_(E+1, N, D) = HKDF-SHA384(
 ```
 
 `N` is the initiator's attempt number. The initiator numbers its rekey
-attempts from 1, in the order it stages them, for the lifetime of its
-Channel: the number is never reset by an abort, a completed rekey or a new
-epoch, and when `2^32-1` has been used the initiator's `StageRekey` fails
-with `ErrExhausted` without consuming the Session. `D` is the one-byte record
-direction of the endpoint that sends the confirmation: `0x00` for the channel
-initiator and `0x01` for the responder. Each endpoint sends the value for its
-own direction and expects the value for the other, so a confirmation
-reflected back to its sender matches only with probability about 2^-256.
+attempts from 1, of both kinds from one count, in the order in which they
+take their numbers, for the lifetime of its Channel: an attempt from a
+handshake takes its number when it is staged, and an in-band offer when
+its attempt is reserved, which it keeps taken if the call then fails
+("In-band rekey"). The number is never reset by an abort, a completed
+rekey or a new epoch, and when `2^32-1` has been used the initiator's
+`StageRekey` fails with `ErrExhausted` without consuming the Session. `D`
+is the one-byte record direction of the endpoint that sends the
+confirmation: `0x00` for the channel initiator and `0x01` for the
+responder. Each endpoint sends the value for its own direction and expects
+the value for the other, so a confirmation reflected back to its sender
+matches only with probability about 2^-256.
 That figure, and each like it in this section, is for ideal outputs; for
 HMAC-SHA384 the bound adds the advantages against the premises that keep
 the epoch root hidden, HMAC-PRF and SHA-384 collision resistance among them,
@@ -1291,15 +1302,15 @@ it expects before a confirmation tells it the attempt number, so it keeps
 (step 2), when the expected confirmation and the reply have been computed, or
 destroys it. This is the one place where an epoch root outlives the
 derivation of its chains. Beyond those chains, which are kept beside it, a
-retained root gives its holder one thing: the confirmation tags of epoch
-`E+1` for every attempt number and both directions. An attacker who reads a
-candidate from the responder's memory could therefore produce a valid
-confirmation or reply for that handshake, but the same read already yields
-the staged chains and the next rekey secret stored with them, so reading a
-candidate reveals no more than reading a staged transition would. It does
-enable one thing a staged transition does not, when the candidate is one the
-initiator has abandoned: whoever reads it can commit the responder to that
-abandoned handshake with a confirmation of its own making. Where the
+retained root gives its holder two things: the admission key `AdmitKey_(E+1)`,
+and the confirmation tags of epoch `E+1` for every attempt number and both
+directions. An attacker who reads a candidate from the responder's memory could
+therefore produce a valid confirmation or reply for that handshake, but the same
+read already yields the staged chains and the next rekey secret stored with
+them, so reading a candidate reveals no more than reading a staged transition
+would. It does enable one thing a staged transition does not, when the candidate
+is one the initiator has abandoned: whoever reads it can commit the responder to
+that abandoned handshake with a confirmation of its own making. Where the
 confirmation travels outside the record sequence, as the Driver sends it,
 that takes no more than reaching the responder; where an application carries
 it in records of the current epoch, it also takes the ability to seal one.
@@ -1469,17 +1480,17 @@ epoch exhaustion, is checked before anything changes, so a refused
 transition.
 Because the confirmation, not the order of arrival, selects the candidate, a
 delayed handshake of an older attempt does not displace the current one.
-A responder can hold a candidate that no later message will name: the
-initiator aborted the attempt and none of its confirmations arrived, or
-the handshake was delayed past a completed rekey. Such a candidate displaces
-nothing, but until it is destroyed, which happens at the latest when a
-transition completes, it stays as sensitive as a staged transition (see the
-note on the retained epoch root above). A responder therefore SHOULD NOT
-leave candidates unnamed indefinitely: when it holds candidates, is not
-committed, and no confirmation has named one within its own timeout, it
-SHOULD call `AbortRekey`, which destroys them. A genuine attempt that this
-cuts short costs the initiator one timeout and a retry. Every attempt
-consumes one responder one-time prekey, whether or not its candidate is used.
+A responder can hold a candidate that no later message will name: the initiator
+aborted the attempt and none of its confirmations arrived, or the handshake was
+delayed past a completed rekey. Such a candidate displaces nothing, but until it
+is destroyed, which happens at the latest when a transition completes, it stays
+as sensitive as a staged transition (see the note on the retained epoch root
+above). A responder therefore SHOULD NOT leave candidates unnamed indefinitely:
+when it holds candidates, is not committed, and no confirmation has named one
+within its own timeout, it SHOULD call `AbortRekey`, which destroys them. A
+genuine attempt that this cuts short costs the initiator one timeout and a
+retry. Every attempt from a handshake consumes one responder one-time prekey,
+whether or not its candidate is used; an in-band attempt consumes none.
 A responder whose `AddRekeyCandidate` is refused with `ErrRekeyState` still
 holds the fresh Session, which was not consumed. It MAY offer that Session
 again once the step that was missing has happened, which for a responder
@@ -1520,8 +1531,9 @@ Given a confirmation `{P, N, Tag}`, the responder's
 5. The responder commits to the matching candidate: it becomes the pending
    transition, the responder records `N` and the expected confirmation,
    computes and stores the reply, erases the candidate's epoch root, and
-   removes it from the candidates. The other candidates stay; a later
-   confirmation may name them.
+   removes it from the candidates. The other handshake candidates stay; a
+   later confirmation may name them. An in-band candidate stays only if its
+   attempt number is greater than `N`.
 
 Superseding is safe for the following reason. A confirmation for epoch `E+1`
 is a function of `EpochRoot_(E+1)`, which needs `RekeySecret_E`. An initiator
@@ -1593,6 +1605,350 @@ reports an
 error; the only symptom is the initiator's repeated timeouts. No other state
 is affected, and the current epoch stays usable throughout.
 
+### In-band rekey
+
+An in-band rekey takes its `RekeyInput` from a fresh X25519 and ML-KEM-1024
+exchange that the two endpoints carry in two messages, an *offer* and an
+*answer*, each signed with its sender's identity key. It needs no bundle
+and spends no one-time prekey. From `RekeyInput` on it is the rekey of this
+section: the same combiner with `RekeySecret_E`, the same confirmation and
+reply, and the same activation, grace, abort and erasure rules. A Channel
+takes part in in-band rekeys if and only if it was given a signer for its
+endpoint's identity key (`ChannelOptions.Signer`, "The signer" below). A
+Channel without one rekeys by handshake only, and its three in-band calls
+fail with an error wrapping `ake.ErrUsage`. Both endpoints of a pair have a
+signer or neither.
+
+Every epoch has an *admission key* and every Channel a *channel instance
+identifier*:
+
+```text
+AdmitKey_E = HKDF-SHA384(
+    EpochRoot_E, salt=0^48,
+    info=AAD("ake-record-inband-admit-v1", SessionBinding, uint32be(E)),
+    length=32)
+
+CID = HKDF-SHA384(
+    EpochRoot_0, salt=0^48,
+    info=AAD("ake-record-channel-instance-v1", SessionBinding), length=32)
+```
+
+`AdmitKey_0` and `CID` are derived with the initial keys of section 10,
+from the root the Channel is keyed with, which for a Link's channel is the
+salted root of section 13. `AdmitKey_(E+1)` is derived with the chains of
+epoch `E+1`, before `EpochRoot_(E+1)` is erased, and is held and erased
+with `RekeySecret_(E+1)`: a responder's candidate holds it beside its
+retained root, and when the first local direction enters epoch `E+1` (step
+7), `AdmitKey_E` is erased and `AdmitKey_(E+1)` takes its place. An
+admission key authenticates the two messages of an in-band rekey out of
+its epoch and does nothing else: it protects no secret and is key material
+for nothing. `CID` is public, stays the same for the whole life of the
+Channel, and is never sent. It separates Channels that share a
+`SessionBinding`, which is the same for every handshake of one pair in one
+use: the Channels of later handshakes and, through the responder's salt,
+those of two lives of a Link's responder that accept one handshake.
+
+The two messages, for a Channel whose two directions are on epoch `E`:
+
+```text
+O = uint32be(E+1) || uint32be(N) || XPub_i(32) || EK_i(1568)    1608 bytes
+A = uint32be(E+1) || uint32be(N) || XPub_r(32) || CT_r(1568)    1608 bytes
+
+SigO = CompositeSignFor(IK_i.private, OfferLabel,
+    AAD("ake-record-inband-offer-sig-v1", SessionBinding, CID, O))
+SigA = CompositeSignFor(IK_r.private, AnswerLabel,
+    AAD("ake-record-inband-answer-sig-v1", SessionBinding, CID, O, A))
+
+OfferLabel  = "AKE-RECORD-INBAND-OFFER-V1-MLDSA87-Ed25519-SHA512"
+AnswerLabel = "AKE-RECORD-INBAND-ANSWER-V1-MLDSA87-Ed25519-SHA512"
+
+Offer  = O || SigO || AdmitTag_O                               6331 bytes
+Answer = A || SigA || AdmitTag_A                               6331 bytes
+
+AdmitTag_O = HMAC-SHA384(AdmitKey_E,
+    "ake-record-inband-offer-v1"  || O || SigO)[0:32]
+AdmitTag_A = HMAC-SHA384(AdmitKey_E,
+    "ake-record-inband-answer-v1" || A || SigA)[0:32]
+```
+
+`N` is the initiator's attempt number, taken from the one count that
+numbers its attempts of both kinds ("Rekey derivation"). `XPub_i` and
+`XPub_r` are fresh X25519 public keys, `EK_i` a fresh ML-KEM-1024
+encapsulation key and `CT_r` a ciphertext for it. `IK_i` and `IK_r` are the
+identity keys of the channel initiator and the channel responder, as the
+handshake the Channel was made from authenticated them. `O` and `A` are the
+*cores* of the two messages; a signature is the 4691-byte composite
+signature of section 3, so a core with its signature is 6299 bytes. Each
+signature has a label of its own, which is also its ML-DSA context, and a
+message label of its own; none of the four is used by the handshake, by
+prekeys, by envelopes or by statements, and the statement keys of section
+20 sign nothing here. The answer's signature covers the offer it answers,
+which the initiator checks against the offer it sent. The two tags have
+different labels, so an offer does not pass as an answer. Each message has
+exactly one length. The admission tag covers the signature.
+
+```text
+ss_K = the ML-KEM-1024 shared secret of CT_r under EK_i
+ss_X = X25519(x_i, XPub_r) = X25519(x_r, XPub_i)
+
+T = SHA-384(AAD("ake-record-inband-transcript-v1", SessionBinding, CID,
+        uint32be(E+1), uint32be(N), O, A))
+
+RekeyInput = HKDF-SHA384(
+    ikm = ss_K || ss_X, salt = T,
+    info = "ake-record-inband-rekey-input-v1", length = 32)
+```
+
+`x_i` and `x_r` are the private scalars of `XPub_i` and `XPub_r`. `T` covers
+the two cores and not the signatures, which are randomized, nor the tags.
+`RekeyInput` is 32 bytes, as a handshake's is, so the combiner's inputs keep
+one shape. The ML-KEM secret comes first, and the X25519 operations run
+inside `crypto/fips140.WithoutEnforcement`, as the handshake's do (section
+7), so the exchange runs under FIPS 140-only enforcement. The zero salt of
+section 10 is that of derivations from a root: this is the one HKDF of the
+record layer with another salt, the public `T`. The record layer computes
+it as section 10 describes for the others, in arrays that it clears, and
+repeats the pass with public zero inputs.
+
+The exchange has three calls, and the rest is the procedure above:
+
+1. The initiator's `OfferInbandRekey` takes the next attempt number, draws
+   `x_i` and the ML-KEM key pair, has the signer sign `O`, and returns the
+   offer. It is refused with `ErrRekeyState` wherever `StageRekey` is, and
+   while an offer is outstanding: the initiator has one attempt at a time,
+   of either kind. When the epoch counter stands at `2^31-1` or the attempt
+   numbers are used up it fails with `ErrExhausted` before it draws
+   anything. The initiator MUST send the offer again, the same bytes, at
+   intervals, until an answer completes it or it withdraws the attempt
+   with `AbortRekey`, which releases the offer's secrets. A successful
+   `StageRekey` withdraws an outstanding offer in the same way.
+2. The responder's `AnswerInbandRekey` checks the offer, encapsulates to
+   `EK_i`, draws `x_r`, derives `RekeyInput` and from it the next epoch
+   exactly as `AddRekeyCandidate` does, has the signer sign `A`, and
+   returns the answer. It keeps the result as its *in-band candidate*, one
+   candidate beside the handshake candidates of "Responder candidates" and
+   under the same rules, with the attempt number `N` of the offer; while
+   an answer is being made, what it has derived is held as one more, which
+   everything that destroys the candidates destroys. An exact
+   repeat of the offer that the in-band candidate answered gets the same
+   answer, byte for byte, with no new work, which is how a lost answer is
+   recovered.
+3. The initiator's `CompleteInbandRekey` checks the answer, decapsulates
+   `CT_r`, derives `RekeyInput`, and stages the next epoch exactly as
+   `StageRekey` does, under the attempt number of its offer. It returns the
+   initiator's confirmation, and the procedure goes on at step 2 of "Rekey
+   procedure".
+
+Order of checks. A receiver MUST make its checks in this order, each before
+the work that follows it, and a check that fails changes nothing of the
+Channel (a signature that fails counts toward the caller's limit):
+
+1. the length of the message, 6331 bytes;
+2. the local role and state: an offer is for a responder and an answer
+   for an initiator (`ErrUsage` on the other role, as for a Channel without
+   a signer); the responder's two directions are on one epoch
+   (`ErrRekeyState` otherwise) and its epoch counter is not used up
+   (`ErrExhausted`); the initiator has an offer outstanding
+   (`ErrRekeyState`);
+3. the admission tag under `AdmitKey_E`, compared in constant time
+   (`ErrAuthentication`);
+4. the epoch and the attempt number (`ErrRekeyConfirmation`): an offer
+   names epoch `E+1` and an `N` that is not 0 and is greater than the
+   attempt number of a transition the responder is committed to; an answer
+   names the epoch and the attempt number of the outstanding offer;
+5. for an offer, whether it is an exact repeat of the one the in-band
+   candidate answered, which gets that answer; any other offer whose `N`
+   is not greater than that candidate's is refused
+   (`ErrRekeyConfirmation`), and one that passes while another answer is
+   being made is refused for the moment (`ErrRekeyState`);
+6. the limit on signatures that fail verification, which the caller keeps
+   and which can refuse a message here, before its verification ("What the
+   caller bounds" below, and section 12);
+7. the signature, against the peer identity key that the Channel's
+   founding handshake authenticated, in the role it had there, and never
+   against a key the message carries (`ErrInbandSignature`, which also
+   matches `ErrAuthentication`);
+8. the X25519 public key, as section 7 checks one before any secret DH
+   work: canonical, and not of small order; a message whose signature
+   verifies and whose public key is refused here has cost a verification
+   and no encapsulation, decapsulation or signature;
+9. the ML-KEM and X25519 operations;
+10. and only then the change of state: the responder's candidate and the
+    signing of its answer, or the initiator's staged transition.
+
+The initiator verifies the answer's signature over the offer it holds
+before it decapsulates and before it releases the offer. A message that
+fails a check is dropped, and the attempt it claimed to belong to stays as
+it was: no refusal is a reason to abort, and a forged message does not use
+up the genuine one. An ML-KEM encapsulation key that does not parse is
+refused (`ake.ErrInvalidKey`). An ML-KEM ciphertext has one length and no
+other check that can be made before decapsulation: one that is no
+encapsulation under `EK_i` gives the initiator a staged transition that no
+candidate of the responder matches, its confirmation is refused with
+`ErrRekeyUnmatched`, and the initiator aborts the attempt on its timeout.
+
+The attempt number orders both kinds of rekey alike. An in-band candidate
+is named only by a confirmation that carries the attempt number of its
+offer, which the initiator signed. What "Rekey derivation" says of a
+retained epoch root is therefore narrower for it: the responder knows the
+attempt number from the offer, it holds the root until it commits or
+destroys the candidate all the same, and a party that read the candidate
+can commit the responder to it at that one number and at no higher one.
+Rules 1 to 5 of "Accepting a confirmation" apply to it as to a handshake
+candidate: a confirmation that names it, with an attempt number greater
+than the committed one, supersedes a commitment of either kind, and a
+commitment keeps it only if its attempt number is greater than the
+committed one (rule 5). An offer whose attempt number is not greater than
+the committed one is stale, as check 4 says, and an offer with a greater
+attempt number than the in-band candidate's replaces that candidate. The
+responder holds one in-band candidate, and it keeps no record of attempt
+numbers beyond that candidate and its commitment. After `AbortRekey` or
+`DiscardRekeyCandidates` has destroyed the candidate, a repeat of the same
+offer is therefore answered anew, at the cost of one more verification,
+encapsulation and signature, which the limit of section 12 on new answers
+bounds. After a commitment to that attempt or a later one, the offer is
+stale (check 4). Once a local direction has entered the next epoch, check
+2 refuses it, for the responder's state until both directions have
+entered and for the used-up counter where that epoch is the last, and
+otherwise its tag fails under the new admission key.
+
+`AbortRekey` on an uncommitted responder destroys the in-band candidate
+with the others. `DiscardRekeyCandidates` is for a responder that is
+committed, where `AbortRekey` is refused: it destroys every candidate the
+responder has not committed to, of both kinds, and keeps the commitment.
+An unnamed in-band candidate is as sensitive as any other, and it makes
+every offer at or below its attempt number stale; a responder SHOULD
+destroy candidates that have gone unnamed for longer than its timeout,
+committed or not. Discarding does not end a commitment: a responder
+committed to an attempt that its initiator withdrew leaves it when the
+confirmation of a later attempt supersedes it ("Abort rules").
+
+The signer. A Channel signs through a seam that signs the two messages
+above and nothing else (`ake.InbandSigner`). The signer is given the
+binding, `CID` and the cores, builds the message under the labels above
+itself, and so can produce an in-band offer or answer and no other
+signature: it offers no operation that signs bytes a caller chose. An
+`ake.Identity` is such a signer. It refuses a core or a `CID` of another
+length, an answer core whose epoch and attempt number are not its offer
+core's, and an all-zero binding or `CID`. A Channel is not made with a
+signer whose public identity is not the local identity of the Session it
+is made from (`ErrUsage`), and it verifies the peer's messages against the
+peer identity of that Session. The signer is not part of the Channel's
+keys: a copy of a Channel's secret state holds no signing key. A signer
+may hold its key elsewhere and may block. The Channel therefore calls the
+signer without its locks, and verifies the peer's signatures, draws the
+initiator's keys, does the responder's encapsulation and X25519
+operations and writes the public values of a core without them as well.
+It holds its locks for these steps: the checks before the signature and
+the reservation of the attempt or of the offer, with which the initiator
+writes the epoch and the attempt number of its offer; the derivation of
+the next epoch, which on the initiator includes the decapsulation; and
+the installing of each result, the keys drawn as well as the signed
+message, after checking its state again. So sealing and opening records
+never wait for a signer. The signer is given the context its caller
+passed, which bounds its wait only where that context ends: a Driver gives
+one that does (section 12), and a caller of the Channel chooses its own. A
+step that was withdrawn meanwhile installs nothing. An `OfferInbandRekey`
+that fails once its attempt is reserved keeps the attempt number taken. A
+responder makes one answer at a time: while one is being verified or
+signed, another offer that passes checks 1 to 5 is refused with
+`ErrRekeyState` and can be offered again. Of what a signer returns the
+Channel checks the length, 4691 bytes, and nothing else: a signature that
+is not valid is refused by the peer.
+
+Erasure. The initiator holds `x_i` and the ML-KEM decapsulation key from
+its offer until `CompleteInbandRekey` has used them, or until the offer is
+withdrawn, and releases them as soon as the decapsulation and the X25519
+operation are done, before `RekeyInput` is derived. The responder clears
+`ss_K`, `ss_X` and `x_r` before its answer is signed. Each endpoint clears
+`RekeyInput` when the next epoch is derived. Erased means what it means in
+section 10; the standard library keeps copies of an X25519 scalar and of an
+ML-KEM decapsulation key that the implementation cannot clear, and section
+17 states that limit for these values.
+
+What the caller bounds. An offer or an answer that passes checks 1 to 5,
+is not a repeat with a cached answer and is not held back by the caller's
+limit costs a signature verification. An offer that verifies and whose
+public values are accepted costs an encapsulation and the responder's
+X25519 operations. The signer is called where the next epoch was then
+derived into the reservation: a failure of an X25519 operation after the
+encapsulation, or a reservation that ended before that derivation, ends
+the call before any signature is asked for. Once the epoch is derived the
+signer is called, also where the reservation ends meanwhile, and the
+answer it signs is then not kept; a signer whose context has ended
+returns none. A party without `AdmitKey_E` cannot make a message that
+passes the tag; it can repeat a genuine one. A party that holds the key,
+which is channel state, can make one, and so an endpoint MUST bound how
+many signatures it verifies that turn out not to be its peer's, and how
+often it makes a new answer. The Driver does both (section 12).
+
+An application that calls `AnswerInbandRekey` and `CompleteInbandRekey`
+itself keeps the two limits itself. It can act only before or after a
+whole call, so it applies both limits before each in-band call, makes
+those calls one at a time on a Channel, so that the result of each is
+counted before the next is admitted, and counts over a window of one
+resend interval that slides with the time. While a limit is full it makes
+no in-band call that the limit covers, an exact repeat of an answered
+offer included, which is stricter than the Driver, whose check 5 answers
+a repeat first; the order of checks is otherwise as above.
+
+- *Verifications.* It counts the calls of either kind that return
+  `ErrInbandSignature`, which neither a failed admission tag nor an error
+  of the endpoint's own signer matches, and makes no in-band call while as
+  many as its limit lie within the window.
+- *Answers.* It makes no call of `AnswerInbandRekey` while one charged
+  with an encapsulation lies within the window. It charges a call for
+  three results: an answer that is not, byte for byte, the last answer the
+  Channel returned, since a repeat is answered with the same bytes and an
+  answer made anew holds a new encapsulation; an error that matches
+  `ErrInbandEncapsulated`, which every error returned after the
+  encapsulation matches and none returned before it, whatever an error of
+  the signer wraps; and every abnormal exit from `AnswerInbandRekey`,
+  whatever `recover` returns. A panic of the signer, or of a method of the
+  error it returned, leaves that call after the encapsulation and returns
+  nothing to tell it by; an exit before the encapsulation, as on a panic of
+  the caller's context, looks the same.
+
+The limits hold against every party: at most one encapsulation is counted per
+window, and no more failed verifications than the limit. What a party can do
+within them is a residual. A party without the admission key that makes its own
+messages draws the tag's refusal, which counts toward neither limit. A party
+that repeats genuine messages draws, for most of them, a refusal of the epoch,
+the attempt number or the state, or the answer already made, which count toward
+neither; but it draws an answer made anew for each genuine offer of the epoch
+whose attempt number is above the candidate the responder holds: after an abort
+or a discard that is every genuine offer above the commitment, and after an
+answer that a local failure ended, the same offer once more. Each such answer
+fills the window. A local failure ends an answer after the encapsulation and
+before the responder installs it: a failure of the signer, or another failure
+after the encapsulation, which in practice is a key that could not be drawn.
+What that failure itself removes is the answer's reservation and nothing else:
+the candidate the responder held before stays, unless something else ended it
+meanwhile, a commitment to its attempt number or a higher one, either direction
+entering the next epoch, or `Zero`; and the same offer draws another answer made
+anew and fills another window, once for each such failure. Where an abort, a
+discard, or a commitment to the answer's attempt number or a higher one ends the
+answer, it ends the candidate held before with it. While the responder keeps the
+candidates it made, each distinct genuine offer draws at most one answer made
+anew that is kept, so the party can delay the answer to the newest genuine offer
+by as many windows as it has distinct offers other than the newest, and by one
+more for each answer that was not kept, each failure on the same offer counted.
+That count holds only for as long as they are kept: its in-band candidate is all
+the record the responder has of the offers it answered. Once an abort or a
+discard, as the one its timeout makes, has destroyed that candidate, the same
+offers each draw an answer made anew again, and each of these fills a window as
+well. Two more repeats cost a verification each. An offer that the peer signed
+and whose public value is refused costs one each time a repeat of it reaches the
+verification, and matches neither error, so neither limit bounds it; it takes a
+peer that misbehaves, or the peer's identity key or the use of its signer, to
+make one. A Driver drops a repeat before its verification while another in-band
+message is being signed or verified, and, where the repeat would need its
+verification, while one of its limits is full; such a repeat costs nothing. An
+exact repeat of the offer the in-band candidate answered needs none: it draws
+that answer from the cache as section 12 says, a limit full or not. A message
+that failed its verification fails it again, and is counted, each time it
+reaches the verification, which the limit on failed verifications bounds.
+
 ### Between rekeys
 
 Before another rekey begins, each endpoint MUST have authenticated at least one
@@ -1623,12 +1979,13 @@ The initiator MAY call `AbortRekey` at any time before its own
 `VerifyRekeyConfirmation`; nothing the responder sends can take that choice
 away (step 5). The call destroys its staged state. The initiator sends
 nothing about the abort and keeps nothing. Its attempt number is not reused:
-the next `StageRekey` takes the next number. A responder that staged the
-withdrawn attempt keeps a candidate nothing will name. A responder that
-committed to it stays committed, with the old epoch working in both
-directions, until the confirmation of the initiator's next attempt supersedes
-the commitment. This also covers an initiator that vanishes after the
-responder committed and returns later: no rebuild is needed.
+the next `StageRekey` takes the next number, as the next in-band offer
+does where that comes first. A responder that staged the withdrawn attempt
+keeps a candidate nothing will name. A responder that committed to it
+stays committed, with the old epoch working in both directions, until the
+confirmation of the initiator's next attempt supersedes the commitment.
+This also covers an initiator that vanishes after the responder committed
+and returns later: no rebuild is needed.
 
 The responder MAY call `AbortRekey` only while it is not committed, for
 example on a timeout of its own; the call destroys all of its candidates and
@@ -1679,8 +2036,9 @@ there, one in each direction, and each endpoint is responsible for its own:
   retransmission of the initiator's first record is refused there with
   `ErrReplay`, or with `ErrTooOld` once the replay window has passed it.
   Either result for a record of the current epoch, while the responder
-  still holds those bytes, means the initiator is still waiting, and the
-  responder SHOULD answer it by retransmitting them unchanged. It MAY stop
+  still holds those bytes, may mean the initiator is still waiting: the
+  refused header is not authenticated. The responder SHOULD answer it by
+  retransmitting them unchanged, at most once per resend interval. It MAY stop
   keeping them after a period with no such result that is longer than the
   initiator's timeout. A responder that sends application records anyway
   needs this only if more than `MaxSkip` of its first records of the epoch
@@ -1696,9 +2054,14 @@ If the initiator's two epochs still differ when its timeout ends, either the
 responder never followed or none of its records of epoch `E+1` arrived, and
 the Channel pair MUST be rebuilt from a fresh handshake. Apart from an
 exhausted epoch or attempt counter, that is the only outcome of a rekey that
-requires a rebuild. A direction stopped by a gap needs one only where the
-confirmations travel in records or the application does not want to rekey
-across the gap, as described under "Gaps" above.
+requires a rebuild. That is the procedure of this section. A Driver whose
+Channel has an in-band signer adds a rule of its own: its third aborted
+attempt in a row, of either kind, also requires a rebuild, and where a
+Link owns that Driver the Link seeks a new channel beside the current one
+at that point and the pair goes on (sections 12 and 13). A direction
+stopped by a gap needs one only where the confirmations travel in records
+or the application does not want to rekey across the gap, as described
+under "Gaps" above.
 
 ### Rebuilding
 
@@ -1737,27 +2100,30 @@ and both confirmations, decides when to rekey, and runs every timer. An
 application either does that itself, with a framing of its own that tells
 the confirmations from its data, or uses the Driver of section 12, which
 does it with the framing defined there, or the Link of section 13, which
-owns the Drivers
-of one peer and also replaces a lost Channel pair. The three levels do not
-interoperate: both endpoints use the same one. The package keeps no durable
-replay state. After a process restart, endpoints establish a fresh AKE
-Session and Channel.
+owns the Drivers of one peer and also replaces a lost Channel pair. A
+Channel never rekeys by itself, in-band or otherwise; a Driver whose
+Channel has an in-band signer starts in-band rekeys on a schedule of its
+own (section 12). The three levels do not interoperate: both endpoints use
+the same one. The package keeps no durable replay state. After a process
+restart, endpoints establish a fresh AKE Session and Channel.
 
 ## 12. Driver
 
-The Driver is an optional layer over one Channel that carries out the
-procedure of section 11 for its endpoint. It performs no I/O and reads no
-clock: the application passes it each frame that arrives, the Sessions of
-rekey handshakes, and the current time, and sends the frames it returns.
-Both endpoints of a pair use it or neither does. A Driver starts on a
-Channel that is at epoch 0 in both directions with no rekey under way:
-nothing staged or committed, and no candidate held. Records sealed and
-opened at epoch 0 before that, and attempts aborted before it, do not
-matter, except that the Driver's records of epoch 0 continue the
-Channel's sequence numbers. The implementation refuses any other live
-Channel as the caller's mistake (`ErrUsage`): a Driver could not finish a
-rekey the Channel began without it, and it expects an epoch opener (below)
-in every epoch after 0.
+The Driver is an optional layer over one Channel that carries out the procedure
+of section 11 for its endpoint. It performs no I/O and reads no clock: the
+application passes it each frame that arrives, the Sessions of rekey handshakes,
+and the current time, and sends the frames it returns. The one exception is the
+bound on a call to an in-band signer, whichever signer it is: the context the
+signer is given ends at most `RekeyTimeout` of real time after the Driver makes
+it, inside the step that has the message signed ("The signer and the time"
+below). Both endpoints of a pair use it or neither does. A Driver starts on a
+Channel that is at epoch 0 in both directions with no rekey under way: nothing
+staged or committed, and no candidate held. Records sealed and opened at epoch 0
+before that, and attempts aborted before it, do not matter, except that the
+Driver's records of epoch 0 continue the Channel's sequence numbers. The
+implementation refuses any other live Channel as the caller's mistake
+(`ErrUsage`): a Driver could not finish a rekey the Channel began without it,
+and it expects an epoch opener (below) in every epoch after 0.
 
 Everything a Driver emits and accepts is a frame, which starts with a kind
 byte:
@@ -1769,16 +2135,22 @@ Kind 0x00  record         Body = one Channel record (section 10, "Records")
 Kind 0x01  control frame  Body = Direction(1) || RekeyConfirmation(40)
                           Direction 0x00 = confirmation, from the initiator
                           Direction 0x01 = reply, from the responder
+Kind 0x04  in-band offer  Body = Offer(6331)   (section 11, "In-band rekey")
+Kind 0x05  in-band answer Body = Answer(6331)
 ```
 
 Kinds 0x02 and 0x03 belong to the Link (section 13), which puts a channel
-tag before the kind; a Driver that no Link owns treats them as unknown. Kinds
-0x04 to 0xFF are reserved. A control frame is 42 bytes and is not
-sealed: it carries the confirmation or the reply outside the record
-sequence, as "How the confirmations travel" allows. It uses no sequence
-number, and `MaxSkip`, the replay window and `StrictOrder` do not apply to
-it. A frame is not a Channel record, and a Channel record is not a frame: a
-Driver and an application using a Channel directly do not interoperate.
+tag before the kind; a Driver that no Link owns treats them as unknown.
+Kinds 0x04 and 0x05 are those of a Driver whose Channel has an in-band
+signer ("In-band rekeys" below); any other Driver treats them as unknown.
+An in-band frame is 6332 bytes and, like a control frame, is not sealed
+and uses no sequence number. Kinds 0x06 to 0xFF are reserved. A control
+frame is 42 bytes and is not sealed: it carries the confirmation or the
+reply outside the record sequence, as "How the confirmations travel"
+allows. It uses no sequence number, and `MaxSkip`, the replay window and
+`StrictOrder` do not apply to it. A frame is not a Channel record, and a
+Channel record is not a frame: a Driver and an application using a Channel
+directly do not interoperate.
 
 Every record a Driver seals has this plaintext and associated data, where
 `ChannelAAD` is a value both endpoints configure, possibly empty:
@@ -1864,25 +2236,34 @@ taken:
   it. It keeps one confirmation refused with `ErrRekeyUnmatched`, by the
   rule under "Keeping an unmatched confirmation", and offers it again after
   each handshake.
-- The initiator activates when the reply verifies, and the responder when
-  the first record of the next epoch opens on it, each in the step that
-  takes that frame. On activating, each endpoint seals an epoch opener as
-  the first record of the new epoch and keeps its bytes. The initiator
-  retransmits them every resend interval until its receiving epoch equals
-  its sending epoch, and reports that a rebuild is required if that has not
-  happened one rekey timeout after it activated. The responder retransmits
-  its own, at most once per resend interval, when a record is refused with
-  `ErrReplay` or `ErrTooOld` while it keeps them, and stops keeping them one
-  rekey timeout after it activated. Such a refusal is decided on a header
-  that is not authenticated, so it never extends that time. The initiator
-  has given up by then, having activated earlier, provided both endpoints
-  use the same rekey timeout, which they SHOULD. A Driver does not check
-  it. A Link does: the timeout is part of the options its two endpoints are
-  required to share, and a handshake between two that differ is refused
-  (section 13).
-- The responder calls `AbortRekey` when it holds candidates, is not
-  committed, and one rekey timeout has passed since the last handshake it
-  was given. It reports nothing for that.
+- The initiator activates when the reply verifies, and the responder when the
+  first record of the next epoch opens on it, each in the step that takes that
+  frame. On activating, each endpoint seals an epoch opener as the first record
+  of the new epoch and keeps its bytes. The initiator retransmits them every
+  resend interval until its receiving epoch equals its sending epoch, and
+  reports that a rebuild is required if that has not happened one rekey timeout
+  after it activated. The responder retransmits its own, at most once per resend
+  interval, when a record is refused with `ErrReplay` or `ErrTooOld` while it
+  keeps them, and stops keeping them one rekey timeout after it activated, or
+  earlier where it activates a later epoch, whose opener then takes their place.
+  Such a refusal is decided on a header that is not authenticated, so it never
+  extends that time. The initiator has given up by then, having activated
+  earlier, provided both endpoints use the same rekey timeout, which they
+  SHOULD. A Driver does not check it. A Link does: the timeout is part of the
+  options its two endpoints are required to share, and a handshake between two
+  that differ is refused (section 13).
+- The responder calls `AbortRekey` when it holds candidates, is not committed,
+  and one rekey timeout has passed since the last handshake it was given. It
+  reports nothing for that. That is a Driver without an in-band signer. With
+  one, each handshake it is given sets the time to one rekey timeout after it,
+  whatever time stood; an in-band answer that it makes anew moves the time to
+  one rekey timeout after that answer, and a step whose rekey timeout the timers
+  find passed moves it to that timeout ("The signer and the time" below), each
+  where that is later, and an answer sent again from the cache moves nothing.
+  The time runs while the responder is committed as well, and the call is then
+  `DiscardRekeyCandidates`, which keeps the commitment ("In-band rekeys" below).
+  While an in-band answer is being made and the timers have not found its step's
+  rekey timeout passed, the call waits.
 - Each endpoint counts the application records it has opened. When its
   receiving direction enters a new epoch, the count of the epochs before it
   is closed: no record of them opens afterwards. When the opener of that
@@ -1926,11 +2307,171 @@ needs to know:
   records, and their order does not matter.
 - A responder committed to an attempt whose initiator then goes silent stays
   committed, with no timer, until it follows or the initiator's next attempt
-  supersedes the commitment ("Abort rules"). The same holds for an attempt
-  the initiator has aborted by the time its handshake arrives: the
-  responder commits to it on the confirmation it kept, and stays committed
-  until the initiator's next attempt supersedes it. The current epoch keeps
-  working in both directions meanwhile, and nothing needs to be rebuilt.
+  supersedes the commitment ("Abort rules"). The same holds for an attempt the
+  initiator has aborted by the time its handshake arrives: the responder commits
+  to it on the confirmation it kept, and stays committed until the initiator's
+  next attempt supersedes it. The current epoch keeps working in both directions
+  meanwhile, and nothing needs to be rebuilt. It is the commitment that has no
+  timer. With an in-band signer the time of the candidates (above) runs on
+  beside it, by itself, and destroys the candidates that no confirmation has
+  named, with `DiscardRekeyCandidates`; it does not end the commitment.
+
+In-band rekeys. A Driver whose Channel has an in-band signer runs the
+in-band rekey of section 11 by itself, with the Channel's three in-band
+calls, and no other Driver does: a signer is what turns them on, and
+nothing turns them off. Both endpoints of a pair MUST have a signer or
+neither. A Driver does not check that. One without a signer drops its
+peer's offers as frames of an unknown kind, so the peer's attempts abort,
+and the bound on aborts below ends the pair. A Link does check it (section
+13). `r` is the resend interval and `T` the rekey timeout.
+
+- *Schedule.* Only the channel initiator starts an in-band rekey; the responder
+  answers. The initiator counts the application records (type 0x00) it has
+  sealed and opened since the last rekey of either kind that it completed, up to
+  `RekeyAfterRecords`, and no other record or frame. It keeps the time of a
+  *check*: one `RekeyInterval` after that rekey completed or, before the first,
+  after the first step that gave the Driver the time, and later where an idle
+  run of the timers has moved it, as below. An in-band rekey is *due* when the
+  count has reached `RekeyAfterRecords`, or when it is not zero and the time of
+  the check has come. A `RekeyInterval` of 0 means 2 minutes and a
+  `RekeyAfterRecords` of 0 means 2^20; a Driver is not made with a negative
+  `RekeyInterval` (`ErrUsage`), and no value turns the schedule off. The
+  initiator starts a rekey that is due when it is idle, with no attempt in
+  progress, at the first of two moments: when the timers run, or when an
+  application record opens, in which case the result that delivers the record
+  holds the offer, or, where that attempt ends in the same step, as when its
+  offer's keys cannot be drawn or its signer fails, the end of that attempt.
+  Where a `StartRekey`, or a run of the timers that finds the attempt's deadline
+  passed, ends the attempt while that result waits for the signer, the result
+  holds neither the offer nor that end, and still delivers the record; that run
+  of the timers reports the end of the attempt in its own result, and a
+  `StartRekey` reports none (below). A result that already reports the end of a
+  rekey when the record has opened starts none, so that it reports that end and
+  no other: a rekey that came due while that result was made, as a record sealed
+  at that moment can make one, starts when the timers next run, which is due at
+  once, or when an application record opens before that. Sealing a record never
+  starts one, and a record sealed can make one due, at once or, after an aborted
+  in-band attempt, one `RekeyInterval` after that abort: an application reads
+  the time of the next run of the timers after sealing as after any other step,
+  or leaves it to the check the schedule already has. Records sealed meanwhile
+  go out under the current keys; nothing waits for the rekey. Timers that run
+  when the time of the check has come and the count is zero put the check one
+  `RekeyInterval` after that run and send nothing, so an idle pair costs one run
+  of the timers per interval and no frame, and the first records after an idle
+  spell are followed by a rekey at the moved check. The initiator of such a
+  Driver has a timer from the start: before it has been given the time, its
+  first check is due at once. When a rekey is due and no epoch or attempt number
+  is left for it, the schedule stops and nothing is reported: the Driver starts
+  no further in-band rekey, and only a new Channel pair rekeys again.
+- *An attempt.* The initiator sends its offer as a frame of kind 0x04 and
+  retransmits the same frame every `r` until an answer verifies. It then sends
+  its confirmation and goes on as for a rekey from a handshake. One deadline
+  covers the whole attempt up to the reply: if the reply has not verified `T`
+  after the attempt started, the initiator aborts it and reports that
+  (`DriverInbandRekeyAborted`, which is not the event of a rekey from a
+  handshake, and asks nothing of the application). The deadline is judged when
+  the timers run and at no other moment: an answer or a reply that arrives after
+  it, before the timers have next run, is taken, here as for a rekey from a
+  handshake. An attempt whose offer's keys cannot be drawn (a key-draw abort),
+  or whose signer fails or does not return in time, is aborted in the same way,
+  and its attempt number stays used. After an in-band abort the next in-band
+  rekey is due no sooner than one whole `RekeyInterval` later, so that a party
+  that drops frames does not keep an attempt in flight without end. An aborted
+  rekey from a handshake puts no such wait on the schedule. A rekey of either
+  kind that completes starts the schedule again from that moment, and ends that
+  wait; an in-band one is reported as `DriverInbandRekeyCompleted`.
+- *A rekey from a handshake.* Starting one (`StartRekey`) withdraws an
+  in-band attempt that has not activated and takes its place. The
+  withdrawn attempt is not reported and is not counted as aborted. After an
+  in-band attempt has activated, a rekey from a handshake is refused
+  (`ErrRekeyState`), as it is while any rekey has not completed in both
+  directions.
+- *The responder.* It answers an offer that passes the checks of section 11 with
+  a frame of kind 0x05. A repeat of the offer it answered draws the same answer
+  again at most once per `r`, counted from when it last sent that answer,
+  because anyone who saw the offer can repeat it. When the time of the
+  candidates has come (above: it moves on a handshake, an in-band answer made
+  anew, or a step that expires, and not on an answer sent again from the cache),
+  it destroys the candidates that no confirmation has named, with
+  `DiscardRekeyCandidates`, also while it is committed; the commitment stays. It
+  reports nothing for that. The rekey it completes is of the kind of the
+  candidate that its commitment installed, as `AcceptRekeyConfirmation` matched
+  it: an in-band rekey only where the confirmation named its in-band candidate,
+  and a rekey from a handshake where it named a handshake candidate, whatever
+  attempt number it carries, since a handshake candidate's epoch root gives a
+  confirmation for every attempt number. The epoch and attempt number of the
+  confirmation do not decide the kind, and neither does the order in which the
+  responder took its answer and the confirmation.
+- *Limits.* A Driver takes an in-band frame in this order. First its
+  length and direction: a frame of another length than 6332 bytes, an
+  offer received by the initiator and an answer received by the responder
+  are malformed (`ErrMalformed`). Then whether another in-band message is
+  being signed or verified, of which a Driver has one at a time: the
+  responder drops an offer that arrives meanwhile (`ErrRekeyState`), and
+  the initiator ignores, with nothing reported, an answer that arrives
+  when it awaits none, which includes the time in which its own offer is
+  being signed. Then checks 1 to 5 of section 11; an answer that passes
+  the first four while another answer is being verified is dropped
+  (`ErrRekeyState`). Then the two limits. Each endpoint verifies at most 4
+  signatures within any `r` that turn out not to be its peer's, and the
+  responder makes a new answer, with its encapsulation, at most once per
+  `r`, counting every answer that got as far as the encapsulation whatever
+  became of it. A frame beyond either limit is dropped without
+  verification. Each such frame is reported as part of the result of
+  receiving it, like any frame that is not accepted.
+- *Aborts in a row.* With a signer, the initiator counts the attempts of
+  either kind that it aborted since it last completed a rekey. At the
+  third, the Driver reports that a rebuild is required
+  (`DriverRebuildRequired`), in place of the report of that abort, and
+  cannot be used further: rekeys that keep failing are taken as a sign
+  that the two ends do not hold the same keys. An in-band rekey after
+  whose activation the initiator has opened no record of the new epoch for
+  `T`, because the responder did not follow or none of its records
+  arrived, ends in the same report, as a rekey from a handshake does. A
+  Driver that a Link owns stays usable at the third abort and counts again
+  from zero, and the Link acts on it (section 13). A Driver without a
+  signer does not count aborts.
+- *The signer and the time.* The signer is called without the Driver holding
+  anything that sealing or the receiving of a record waits for. The context it
+  is given ends when the Driver is destroyed, when the timers first find the
+  rekey timeout of its step passed, and at most `T` of real time after the
+  Driver made that context, whichever comes first. The Driver makes it inside
+  the call, when it begins the step that has the message signed, so the time the
+  call waited before that step is not part of the `T`, and the bound holds for
+  every signer, an identity held in the process included. It is the one place a
+  Driver reads a clock: an application whose timers run on the thread the signer
+  holds up has no other way to end it. A signer that does not return when its
+  context ends is not stopped, and the call that waits for it lasts as long as
+  it does. The deadlines of a step are counted from the time its call was given,
+  so a slow signer uses up part of them. While a step whose attempt has ended
+  has not returned from its signer, no second step starts. On the initiator each
+  due time that passes meanwhile counts as an aborted attempt, one for each run
+  of the timers that finds one or more passed, so that a signer that never
+  returns ends in the report above. On the responder the timers that find the
+  step's deadline passed destroy what the step had reserved, and the unnamed
+  candidates with it, unless a handshake candidate's deadline is later, which is
+  then the moment. An answer that is finished after its step's deadline is not
+  sent, and a repeat of its offer draws nothing while its candidate lasts. The
+  call that has an offer signed for an application record it has just opened
+  returns that record when the signer has returned, and not before. Where the
+  signer panics, the record has taken its place in the replay window and its
+  plaintext is not returned.
+
+The limit on failed verifications counts the signatures that fail. It bounds the
+work that frames with such signatures can cost once they pass the admission tag,
+and it is a limit on the genuine frames too. A frame whose signature is the
+peer's and whose public value is then refused costs a verification and counts
+toward neither limit: it takes a peer that misbehaves, or the peer's identity
+key or the use of its signer, to make one (section 11, "What the caller
+bounds"). A party that holds the current epoch's admission key, which is channel
+state, and that can add frames to the path can keep the limit used up with
+forged signatures, 4 frames per `r`, so that the genuine offers or answers are
+dropped and the attempts abort. The Channel pair goes on under its current keys
+until the third abort. A pair of Drivers used by themselves then has to be
+rebuilt; a Link seeks a new channel beside the one in use, which goes on working
+(section 13). Such a party delays a rekey and cannot complete one, since it
+holds no identity key (section 17). Every limit of this part is counted on the
+times the application passes, so a clock that steps backwards lengthens them.
 
 The Driver does not retransmit application data and does not perform
 handshakes. It also does not decide what a handshake is for. The rule under
@@ -1957,7 +2498,9 @@ An endpoint runs one Link for each peer identity key. A Link owns one Driver
 for each channel it holds and carries out the procedure of this section
 between them. This section is the only normative statement of that
 procedure. It performs no I/O and reads no clock. Both endpoints of a
-pair use a Link or neither does.
+pair use a Link or neither does. A Link with an in-band signer has the one
+exception of its Drivers (section 12): the bound of real time on a call to
+the signer.
 
 A Link is bound to two identity keys, its endpoint's and its peer's. It MUST
 refuse every Session whose authenticated identities are not exactly these
@@ -1968,12 +2511,15 @@ that returns with a different identity key is a different peer. The two
 keys differ, and neither is the all-zero value, which is what an unset key
 holds and which no Session authenticates: an implementation refuses to
 create a Link otherwise, because such a Link would request handshakes
-without end and refuse the Session of each. The all-zero value is the only
-one that can be checked when a Link is created. A Link configured with any
-other key that is not its endpoint's or not its peer's is created, and
-does what that sentence says: it requests handshakes without end, refuses
-the Session of each and of every handshake it receives, and never holds a
-channel.
+without end and refuse the Session of each. Those two refusals, of an
+all-zero key and of two equal keys, are all that can be checked of the
+keys when a Link without an in-band signer is created. A Link configured
+with any other key that is not its endpoint's or not its peer's is
+created, and does what that sentence says: it requests handshakes without
+end, refuses the Session of each and of every handshake it receives, and
+never holds a channel. One more case can be checked for a Link with an
+in-band signer: it is not created where its own key is not the signer's
+public identity.
 
 The application gives a Link two paths to the peer: a *record path* for the
 frames defined here, and a *handshake path* for each `InitialMessage` with
@@ -2060,7 +2606,15 @@ OptionsDigest = SHA-384("ake-record-link-options-v1" ||
 The durations are in nanoseconds, and `MaxSkip` and the replay window are
 the values in effect after defaults: a replay window of 0 means 64, and a
 `MaxSkip` of 0 means the smaller of the replay window and 64. The rekey
-grace is local and is not part of the digest.
+grace is local and is not part of the digest. An endpoint with an in-band
+signer ("In-band rekeys, the identity check and the key age limit" below)
+hashes one more byte, 0x01, after `ChannelAAD`, and one without a signer
+hashes nothing there; the length before `ChannelAAD` keeps that byte apart
+from it. Both endpoints MUST have a signer or neither, and since their
+digests differ otherwise, a handshake between two that differ is refused
+like any other difference of options. The schedule of rekeys and checks,
+`RekeyInterval`, `RekeyAfterRecords`, `IdentityInterval` and `MaxKeyAge`,
+is each endpoint's own and is not part of the digest.
 
 Derivations. A Link takes three values from the Session of each new-channel
 handshake, under the three labels reserved in section 9, in one step that
@@ -2126,10 +2680,13 @@ equal to a held one with probability at most 11 times 2^-64 for ideal
 outputs. That bound is per handshake: of the `n` distinct handshakes a Link
 checks in its lifetime, any is refused this way with probability at most
 `n` times 11 times 2^-64. For the real derivation the advantage against the
-premises of section 17 is added. Such a handshake is refused as above
-(`ErrTagInUse`), which costs that handshake and nothing more: a collision
-costs availability, not authentication, since no peer-origin conclusion
-rests on the tag.
+premises of section 17 is added. A Link with an in-band signer also holds
+the tags of the channels it keeps for receiving, at most 8, so for it the
+figures are eighteen held, 19 times 2^-64 for one handshake and `n` times
+19 times 2^-64 for the `n` of a lifetime. Such a handshake is refused as
+above (`ErrTagInUse`), which costs that handshake and nothing more: a
+collision costs availability, not authentication, since no peer-origin
+conclusion rests on the tag.
 
 Every record a Link's Driver seals has the associated data
 
@@ -2156,19 +2713,28 @@ Kind 0x00  record   Body = one Channel record, typed as for a Driver
 Kind 0x01  control  Body = Direction(1) || RekeyConfirmation(40)
 Kind 0x02  answer   Body = Salt(16) || one Channel record
 Kind 0x03  refusal  Body = RefusalMAC(16)
+Kind 0x04  in-band offer   Body = Offer(6331), as for a Driver
+Kind 0x05  in-band answer  Body = Answer(6331), as for a Driver
 ```
 
-Kinds 0x04 to 0xFF are reserved. A frame shorter than 9 bytes is malformed.
+Kinds 0x04 and 0x05 are those of a Link with an in-band signer, whose
+frame of either kind is 6340 bytes; a Link without one treats them as
+unknown. They are passed, without the tag, to the Driver of the current
+channel when the tag names it, and are dropped as malformed, with nothing
+checked, under the tag of an attempt or of a candidate: only the channel
+in use rekeys. Kinds 0x06 to 0xFF are reserved. A frame shorter than 9
+bytes is malformed.
 A frame whose tag names nothing the endpoint holds is dropped and changes
 nothing, apart from rule 12. Kinds 0x00 and 0x01 are passed, without the
 tag, to the Driver of the channel the tag names: the current channel, a
 candidate, or an attempt whose answer has opened. A control frame under a
-candidate's tag therefore goes to that candidate's Driver. Under the tag
-of an attempt whose answer has not opened only kinds 0x02 and 0x03 are
-considered (rule 6). Kinds 0x02 and 0x03 under the tag of the current
+candidate's tag therefore goes to that candidate's Driver. With an in-band
+signer a frame under the tag of a replaced channel that is kept for
+receiving goes to that channel's Driver, which takes kind 0x00 only. Under
+the tag of an attempt whose answer has not opened only kinds 0x02 and 0x03
+are considered (rule 6). Kinds 0x02 and 0x03 under the tag of the current
 channel or of a candidate are dropped and change nothing. A Link's Driver
-seals four
-record types beside the Driver's two:
+seals four record types beside the Driver's two:
 
 ```text
 Type 0x04  answer     Payload = empty
@@ -2241,7 +2807,11 @@ forgotten handshake is refused at its spent one-time prekey (section 16).
 Until the answer opens, an attempt holds `LinkRoot`, `RefusalKey` and the
 tag, and not the Session; from then on it holds the channel and the first
 two are erased. A responder derives the channel when it makes a candidate
-and erases the rest at once.
+and erases the rest at once. With an in-band signer a Link also holds at
+most 8 replaced channels, each for `T` (longer on a clock before the zero time,
+below), the time of its next identity check, the time at which its channel's
+keys reach the key age limit, and its reports not given out ("In-band rekeys,
+the identity check and the key age limit" below).
 
 Rules. An implementation of a Link MUST behave as follows.
 
@@ -2257,7 +2827,10 @@ Rules. An implementation of a Link MUST behave as follows.
    and seals and opens on it, until it adopts another (rule 9). An
    endpoint that holds no channel seals nothing for the application, whose
    record it refuses (`ErrNoChannel`), and one whose confirmation runs
-   seals on the channel it confirms.
+   seals on the channel it confirms. An endpoint with an in-band signer
+   has three more reasons to seek, beside its channel, and one more end of
+   a seek ("In-band rekeys, the identity check and the key age limit"
+   below).
 2. *Asking for a handshake.* While seeking and holding no attempt, the
    endpoint asks the application for a new-channel handshake when the time
    of the next request has come, whether or not it holds candidates. Each
@@ -2286,7 +2859,9 @@ Rules. An implementation of a Link MUST behave as follows.
    implementation's `LinkOutput.Request`). The Go Link numbers distinct
    requests it emits from 1 through `2^64-1`, inclusive. It may repeat
    the last request. When it would emit a new request after that, `Tick`
-   closes and zeroes the Link, emits nothing and returns `ErrExhausted`.
+   closes and zeroes the Link and returns `ErrExhausted`, with a result
+   that holds nothing but the events and the loss count that no result had
+   given out yet.
    Discard preparations for that Link and construct a new Link. Request
    identifiers belong to one Link lifetime. A
    request that ends unanswered and uncharged leaves the step as it found
@@ -2417,7 +2992,9 @@ Rules. An implementation of a Link MUST behave as follows.
    starting an attempt, saying that it cannot start one (rule 13), asking
    for a probe (rule 12) and starting a rekey (rule 14). Its other acts
    destroy nothing: sealing a record, starting the request step over (rule
-   2), asking for a new channel (rule 1) and reading the endpoint's state.
+   2), asking for a new channel (rule 1) and reading the endpoint's state;
+   with an in-band signer, those of them that are given the time destroy
+   the replaced channels whose time has come, and nothing else.
    A state read after a deadline therefore can still show the attempt, the
    candidate or the held handshake that has passed it, until the timers
    next run or something arrives. The current channel is kept. If
@@ -2582,7 +3159,10 @@ Rules. An implementation of a Link MUST behave as follows.
    rule 10, reports that it has no channel (`LinkDown`). An attempt or a
    candidate that is destroyed is not reported. Adoption seals
    nothing on the channel it destroys, and an attempt it destroys is not
-   one destroyed unadopted (rule 3). It leaves
+   one destroyed unadopted (rule 3). An endpoint with an in-band signer
+   keeps the previous current channel for a time, for receiving only, in
+   place of destroying it at once ("In-band rekeys, the identity check and
+   the key age limit" below). It leaves
    the request step as it is (rule 2). An endpoint
    that adopted without a ready carrying its own nonce, as every responder
    does, sends an echo with a fresh nonce on the adopted channel and resends
@@ -3068,6 +3648,129 @@ Rules. An implementation of a Link MUST behave as follows.
     where one is due (rule 12). An application passes the frames it has
     queued before it runs the timers.
 
+In-band rekeys, the identity check and the key age limit. A Link MAY be
+given an in-band signer for its endpoint's identity key
+(`LinkOptions.Signer`). An implementation refuses to make a Link with a
+signer whose public identity is not the Link's own identity key, and the
+options digest keeps a Link with a signer and one without from sharing a
+channel ("Options"). A Link without a signer follows the rules above and
+nothing of this part: it runs no in-band rekey, makes no identity check,
+has no key age limit and keeps no channel it replaced. A Link with one
+MUST also do the following.
+
+- *In-band rekeys.* Every channel the Link builds has the signer, and
+  verifies the peer's in-band messages against the peer identity key the
+  Link is bound to. The Driver of the current channel runs in-band rekeys
+  as section 12 says, on its own schedule; they cannot be turned off. It
+  does so whether or not a channel attempt is pending: the condition of
+  rule 14 is for a rekey from a handshake. An attempt's Driver starts none
+  before its answer has opened, and a candidate's starts none at all. The
+  Link reports each in-band rekey that this endpoint completes
+  (`LinkInbandRekeyCompleted`) and each attempt it aborts
+  (`LinkInbandRekeyAborted`); neither asks anything of the application.
+- *Rekeys that abort in a row.* At the third rekey in a row that the
+  current channel's initiator aborts, of either kind, that endpoint seeks
+  a new channel beside the current one, which stays in use until another
+  is adopted (rule 9), and the count starts again. A reply that does not
+  verify changes nothing by itself: the rekey goes on waiting, and aborts
+  at its timeout where no reply verifies.
+- *A rekey the peer does not follow.* An in-band rekey after whose
+  activation the initiator has opened no record of the new epoch for `T`
+  ends the channel as a rekey from a handshake does: the Driver reports
+  that a rebuild is required, and rule 1 applies.
+- *The identity check.* While it holds a channel, an endpoint seeks a new
+  one beside it at intervals, so that a handshake, which authenticates
+  both identity keys anew, replaces the channel. The new channel is built
+  and adopted by the rules above, and the current one is given up only
+  when the new one is adopted. L seeks one `IdentityInterval` after it
+  adopted its current channel. H seeks 1.25 times `IdentityInterval` after
+  it adopted its own, that is, the interval and a quarter of it more,
+  rounded down to a whole nanosecond and at least one, and no more than
+  the longest duration, and only if the channel has not been replaced by
+  then, as when L cannot start a handshake; it then seeks only while it
+  holds no attempt and no candidate, looking again `T` later while it
+  holds one, and where it has taken a new-channel handshake of the peer's
+  since the adoption it leaves the new channel to that handshake, and
+  seeks `T` after the last candidate from the peer is gone unadopted. Each
+  end counts from its own adoption, not from the other's check. So the two
+  endpoints do not start crossed handshakes at every interval. An
+  `IdentityInterval` of 0 means 1 hour, and a negative one turns the check
+  off. The check itself spends nothing: the handshake that answers its
+  request spends one one-time prekey of the peer, as every new-channel
+  handshake does.
+- *The key age limit.* The keys of the current channel are new when the
+  channel is adopted and whenever this endpoint completes a rekey of it,
+  of either kind: each authenticates the peer's identity key, a handshake
+  by itself and an in-band rekey by the peer's signature. From the moment
+  their age equals `MaxKeyAge`, judged at the latest time the endpoint was
+  given, the endpoint seals no application data (`ErrKeyAge`) and seeks a
+  new channel beside the current one, which goes on opening records. A
+  rekey that completes, or an adoption, gives the keys a new age and ends
+  the refusal, and a completed rekey ends that seek where nothing else
+  asked for it. An attempt in flight for a seek that ends so goes on, and
+  where it is then destroyed unadopted the endpoint does not seek for it,
+  which is the one exception to rule 1. A `MaxKeyAge` of 0 means 2 hours,
+  and a negative one turns the limit off. The limit is reached whenever
+  neither a rekey has completed nor a channel has been adopted for
+  `MaxKeyAge`; every rekey this endpoint completes gives the keys a new
+  age, one that the count of records made due as much as one the interval
+  did. In-band rekeys run only while the channel carries application
+  records, a run of the timers applies the limit before the Driver's
+  timers start a rekey that is due, and each end's identity check runs
+  from its own adoption and, at H, waits while an attempt or a candidate
+  is held. So a pair that is idle for `MaxKeyAge` with the identity check
+  off reaches the limit, and one whose `RekeyInterval`, or whose identity
+  check as timed above, is not shorter than `MaxKeyAge` can reach it,
+  where neither the other nor the count of records brings a rekey or a
+  channel first. Sealing is then refused until a rekey completes or a
+  channel is adopted.
+- *A seek beside the channel.* A seek that one of the three parts above
+  begins is one that a probe which passes does not end (rule 12), like a
+  seek the application asked for. It destroys nothing (rule 1), and its
+  requests follow rule 2.
+- *A replaced channel.* When an adoption replaces the current channel, the
+  endpoint keeps the replaced one for receiving only, since its peer replaces
+  the channel at a moment of its own and may seal on it until then. It keeps it
+  until `T` after the latest time after the zero time (the start of the year 1
+  UTC) that it was given, or after the zero time where it was given none after
+  it, and compares that deadline with the latest such time it is given from then
+  on. A channel replaced on a clock that is still before the zero time is
+  therefore kept until `T` after the zero time, even where the clock then runs
+  on across the zero time as usual: one replaced `T` before the zero time is
+  kept for `2 T`, and one replaced earlier for longer. On a clock that never
+  reaches the zero time, the window does not end through time at all: such a
+  channel is kept until a ninth displaces it or the Link is destroyed. It keeps
+  at most 8 such channels: where a ninth would be kept, the one whose time comes
+  first is destroyed, and of several with that time the one replaced first, so
+  never the one just replaced. A replaced channel whose Driver cannot be used is
+  destroyed at once. A channel kept this way sends nothing, seals nothing and
+  starts or answers no rekey. A kept channel that had committed to a rekey as
+  responder, or had activated one as initiator, still enters that epoch in its
+  receiving direction when a record of it opens, and seals nothing in it. A
+  frame under its tag is passed to its Driver, which takes records only: it
+  opens them, delivers application data and makes its loss reports, and the Link
+  passes both on. A record that opens there and is of one of a Link's own types
+  (0x04 to 0x07) is dropped (`ErrNoChannel`). Records that arrive after the
+  channel is destroyed open nowhere and are counted in no report.
+- *The signer.* The Link calls the signer without holding anything that
+  another step of the Link waits for, and makes every change to itself,
+  its Drivers and their Channels in steps that exclude one another. What
+  the signer signed is used only where nothing ended its rekey meanwhile:
+  a channel that was replaced, given up or destroyed while the signer ran
+  gets no frame of that step.
+- *Reports.* The events and the loss counts of a Link are kept in one
+  queue, in the order of the changes they report, and every output the
+  Link makes takes all that the queue holds: each event and each count
+  is in exactly one output, the first made after its change, whichever
+  step made the change. A step that returns an error and no output leaves
+  the queue as it is, but for the one of rule 2 that closes the Link,
+  which gives the queue out; destroying the Link empties it. The sum of
+  the loss counts stops at the largest number a 64-bit count holds. The
+  loss count of an output is the sum of the counts reported since the
+  output before it, those of replaced channels included. While the queue
+  holds anything, as after a step that ended without an output because its
+  signer panicked, the timers are due.
+
 One run of the timers. When the application runs the timers, an
 implementation MUST do what is due in the order that follows, each part
 finding the endpoint as the parts before it left it. First come the timers
@@ -3088,7 +3791,12 @@ forgetting of that request. Seventh, the confirmation is found failed or
 its echo is resent (rule 9). Eighth, the probe is found failed or its echo
 is resent (rule 12). The request for a handshake is last (rule 2). What
 one run gives the application to send is in this order on each path, the
-Driver's frames first.
+Driver's frames first. An endpoint with an in-band signer adds three
+parts: before the first, the replaced channels whose time has come are
+destroyed and the key age limit is applied; within the first, where the
+Driver's timers aborted a rekey from a handshake, they run once more, so
+that an in-band rekey that came due meanwhile starts in the same run; and
+after the eighth, before the request, comes the identity check.
 
 The order decides what one run does. An attempt at its deadline is
 destroyed and is not retransmitted in that run, and a request whose time
@@ -3129,9 +3837,13 @@ that needs them provides them itself.
 
 - *An endpoint that cannot start a handshake.* An endpoint that restarted,
   and whose peer publishes no prekeys, is noticed by a peer that holds a
-  channel only through a hint. The hint is not authenticated; the sealed
-  probe it starts is what decides. If every hint is lost, that peer never
-  learns that the other end is gone. Where the probe fails, that peer
+  channel only through a hint, or, with an in-band signer, when that
+  peer's own identity check, its key age limit or its third aborted rekey
+  in a row has it seek. The hint is not authenticated; the sealed
+  probe it starts is what decides. If every hint is lost, a peer without
+  an in-band signer never learns that the other end is gone, and one with
+  a signer asks for a new channel when one of those three has it seek,
+  without learning it either. Where the probe fails, that peer
   begins to seek and asks at once, or when the wait of rule 13 is over
   where that rule sets one (rule 12). A peer that seeks beside the
   channel already when the hint arrives, because an earlier probe failed,
@@ -3153,7 +3865,11 @@ that needs them provides them itself.
   afterwards only when rule 12 starts a probe. While nothing arrives and
   nothing is refused, an endpoint whose peer is gone, or whose path is cut,
   keeps its channel and goes on sealing into it; a rekey that its initiator
-  starts then aborts, and the responder sees nothing at all. An application
+  starts then aborts, and the responder sees nothing at all. With an
+  in-band signer that holds only until the keys of the channel reach
+  `MaxKeyAge`: from then on the endpoint seals no application data and
+  seeks a new channel, and before that the third aborted rekey in a row
+  has the channel's initiator seek beside it. An application
   that must notice watches for records of the peer that open on the channel
   and, when none has for too long, starts a probe (rule 12), at most once
   per `T`. Asking for a rebuild (rule 1) replaces the channel without asking
@@ -3299,7 +4015,13 @@ that needs them provides them itself.
   sent, the initiator learns from the responder's next handshake. Records the
   initiator sealed on the channel in between open nowhere, and they are not
   counted in any loss report. The same holds for records in flight on a
-  channel that is replaced.
+  channel that is replaced, except that an endpoint with an in-band signer opens
+  them for as long as it keeps the replaced channel for receiving: until `T`
+  after the latest time after the zero time that it had been given at the
+  replacement, which on a clock still before the zero time then is `T` after the
+  zero time, and on one that never reaches the zero time never comes (above);
+  less where a ninth replaced channel displaces it, and not at all where its
+  Driver cannot be used.
 - *A party on the path.* A party that can drop or delay frames can make
   confirmations and probes fail, and so make channels be replaced or keep a
   pair without one, as it could by dropping everything. With copies of
@@ -3334,9 +4056,12 @@ that needs them provides them itself.
   application did: it asked for a new channel, or it started a rekey that
   left the channel unusable (rule 1), which a party on the path can bring
   about and which costs one handshake for each such rekey, at the pace
-  the application rekeys at. Those aside, three sources feed the
-  handshakes a party draws from one endpoint, and they add. The figures
-  are handshakes started by
+  the application rekeys at. With an in-band signer a seek also begins at
+  the third aborted rekey in a row, which a party that drops the frames of
+  the rekeys brings about, at the identity check and at the key age limit.
+  The figures below are for a Link without a signer and count none of
+  those. Those aside, three sources feed the handshakes a party draws from
+  one endpoint, and they add. The figures are handshakes started by
   one endpoint in `1000 T`, measured with `r` of one second and `T` of
   thirty, the delays drawn as rule 2 says. A figure that changes with the
   delays drawn is given for one run, as about that many, with the least
@@ -3558,7 +4283,10 @@ that needs them provides them itself.
 - *A duplicated endpoint.* Two copies of one endpoint's state, as after a
   process image is cloned, seal under the same keys and sequence numbers.
   This holds for any Channel.
-- *Options.* Two endpoints whose options differ never share a channel. The
+- *Options.* Two endpoints whose options differ never share a channel.
+  Options here are those the digest covers; the schedule of rekeys and
+  checks is each endpoint's own, and two endpoints that differ in it share
+  a channel. The
   responder of each refused handshake is told, and for a new-channel
   handshake so is its initiator, by a refusal that only the responder of
   that handshake could have made; a rekey handshake gets no refusal, and
@@ -3618,21 +4346,31 @@ is given as a decimal string.
 Two further blocks of the same file pin the framing above a Channel, from
 the same fixed root and binding. The `driver` block pins the Driver's record
 associated data under a non-empty `ChannelAAD`, an application-data frame in
-each direction, a record of an unassigned type, the opener of epoch 1 with
-its count, and the two control frames. The `link` block pins the options
-digest for the default limits and for another set, the associated data a
-Link gives its Driver, the channel tag as the first eight bytes of its
-export, the salted root from a fixed `LinkRoot` and salt, the answer frame
-with its salt, the echo, ready, application-data and abandoned records as
-tagged frames, the refusal code and its frame, and a tagged control frame.
-The three exports a Link takes from a Session, and the two purpose records
-(the one-byte record sealed for a new channel, and the Link's 57-byte record
-sealed for a rekey with a channel tag), are pinned by the root package's
-vectors, because only a Session can produce them; the record package checks
-its labels and its record layout against those. Each vector is checked in
-both directions where the format has two: the code under test must produce
-the fixed bytes, and must accept them, and the tests then alter each kind of
-field and require the refusal sections 10 to 13 specify.
+each direction, a record of an unassigned type, the opener of epoch 1 with its
+count, the two control frames, an in-band offer in the 6331 bytes that `Marshal`
+gives (`inband_offer_wire`), and that offer and its answer as the Driver's
+in-band frames of kinds 0x04 and 0x05, 6332 bytes each. The `link` block pins
+the options digest for the default limits and for another set, each without and
+with an in-band signer (`digest`, `digest_with_signer`), the associated data a
+Link gives its Driver, the channel tag as the first eight bytes of its export,
+the salted root from a fixed `LinkRoot` and salt, the answer frame with its
+salt, the echo, ready, application-data and abandoned records as tagged frames,
+the refusal code and its frame, a tagged control frame, and the two in-band
+frames of the `driver` block as tagged frames, 6340 bytes each. The three
+exports a Link takes from a Session, and the two purpose records (the one-byte
+record sealed for a new channel, and the Link's 57-byte record sealed for a
+rekey with a channel tag), are pinned by the root package's vectors, because
+only a Session can produce them; the record package checks its labels and its
+record layout against those. Each vector is checked in both directions where the
+format has two: the code under test must produce the fixed bytes and, given
+them, reach the outcome this document specifies for that vector, which for the
+record of an unassigned type is the report of section 12 (`ErrDriverRecord`).
+The tests then alter each kind of field and require the refusal sections 10 to
+13 specify. Three vectors of the `link` block, which pin the framing only, are
+the exception: the tagged control frame and the two tagged in-band frames are
+produced and compared with the fixed bytes, and are not passed to a Link, for
+the reason given below; the Driver's frames they carry are accepted by a Driver
+as the `driver` block's are.
 
 Every sealed vector follows from the values in the file and this document.
 The Channel records are sealed from `initial_root` and the roots of the
@@ -3650,7 +4388,32 @@ are sequence numbers 0, 1 and 2 from the responder, the echo and the
 application-data record 0 and 1 from the initiator, the echo and the
 ready carry `echo_nonce`, and the application-data record's plaintext is
 the file's `plaintext` field. The tagged control frame is the Driver's
-confirmation frame behind `channel_tag`.
+confirmation frame behind `channel_tag`. The offer and the answer of the in-band
+frames are those of the first case of the `inband` block below, each its core,
+its signature and its admission tag; the Driver's frames put the frame kind
+before them, and the Link's put `channel_tag` before the Driver's. Like the
+tagged control frame, the Link's in-band frames pin the framing: their messages
+are those of the channel of `initial_root`, and not of the Link's channel, under
+whose admission key they would not pass.
+
+The `inband` block pins the in-band rekey of section 11 in two cases, one
+out of epoch 0 at attempt 1 and one out of epoch 0x01020304 at attempt
+0x0A0B0C0D, each from fixed X25519 scalars, a fixed ML-KEM-1024 key seed
+and fixed encapsulation randomness. A case states the root the channel is
+keyed with and the channel instance identifier derived from it, the root
+and the rekey secret of the current epoch and that epoch's admission key,
+the two cores, the two identities, the message each signature covers and
+the two signatures, the two admission tags, both shared secrets, the
+transcript hash, the rekey input, and the next epoch's root, rekey secret
+and admission key. The signatures are made by deterministic signing, which
+is for vectors alone (section 3); the ML-DSA-87 parts of the identities
+and of the signatures are pinned in `record/testdata/inband-mldsa.json`.
+The `link` block also states the channel instance identifier of its
+salted root. The tests derive every value of a case and compare whole
+messages with those the code makes under a signer that returns the case's
+signatures for the case's inputs and refuses any other; other tests alter
+the fields of a message and require the refusal that section 11
+specifies.
 
 Section 18 says how the vectors were produced and what no fixed vector pins.
 
@@ -4222,6 +4985,58 @@ PQXDH:
 - A record rekey's next epoch remains secret if either its carried rekey
   secret or the fresh Session export remains secret; both inputs must be
   compromised to derive that epoch.
+- An in-band rekey (section 11) is a record rekey whose second input is the
+  rekey input of its exchange in place of a Session export, derived from
+  the ML-KEM-1024 and the X25519 shared secret of the exchange together.
+  Its offer is signed with the channel initiator's identity key and its
+  answer with the channel responder's, and each end verifies the other's
+  signature against the identity key that the channel's founding handshake
+  authenticated. A party that holds the state of a Channel and neither identity
+  key, and cannot use either endpoint's in-band signer, therefore cannot
+  originate a signed core: no offer or answer is accepted whose core the
+  identity it is verified against did not sign, in that role, for that binding
+  and that channel instance. Such a party can drop, delay and replay the genuine
+  messages. The statement is about the signed cores and not about the exact
+  bytes of a message. The signature assumption above allows another valid
+  signature on content that was already signed, and such a party can compute the
+  admission tag, so it may be able to present a core that its owner signed under
+  signature bytes the owner did not send. That gives it nothing beyond dropping,
+  delaying and replaying: the transcript of the exchange covers the two cores
+  and no signature, and the answer's signature covers the offer's core, so the
+  keys derived are those of the genuine exchange. An in-band rekey that
+  completes heals a channel whose state such a party holds, also when the party
+  is active on the path, as a rekey from a handshake does. Such a party can keep
+  an in-band rekey from completing in two ways. Before the initiator activates,
+  it can block the frames of the attempt, or use up the limit on failed
+  verifications with forged signatures, which holds back in-band frames and
+  nothing else, one resend interval at a time. An attempt aborts where the
+  timers run at or after its deadline and no reply has verified, and no party on
+  the path makes it abort otherwise; the initiator's own signer or key draw that
+  fails, and a due time reached while a step of an ended attempt is outstanding,
+  abort one too (section 12). An initiator whose answer verified sends its
+  confirmation and awaits the reply under the same deadline, and activates on
+  that reply, also on one that arrives after the deadline and before the timers
+  have next run. While attempts abort, the party goes on reading, and a rekey
+  from a handshake can still complete. At the third aborted attempt in a row a
+  pair of Drivers used by themselves requires a rebuild, and a Link seeks a new
+  channel beside the current one, goes on sealing on the current one meanwhile
+  and, unless its `MaxKeyAge` is negative, stops sealing application data when
+  the keys reach that age. After the initiator has activated, the party can
+  block the records of the new epoch. What the initiator seals from then on is
+  under keys the party does not have, and where the initiator opens no record of
+  the new epoch for one rekey timeout, a pair of Drivers requires a rebuild and
+  a Link gives the channel up and seeks another (sections 12 and 13). The
+  qualifications below say what this does not cover, a replaced channel that a
+  Link keeps for receiving among them. This claim rests on the argument of
+  section 11, on the handwritten conditional argument of [AKE-COMP] for the
+  rekey input, for the origin of the two messages and for a holder of Channel
+  state, and on the implementation's tests. Four CryptoVerif games of section 18
+  check selected steps of that argument, for the rekey input on each route, for
+  the admission key and the channel instance identifier and for the origin of
+  the two messages. One ProVerif model of that section states the cases of a
+  holder of Channel state as structural checks in its ideal symbolic setting,
+  with the Channel's root taken as given; the TLA+ models do not contain the
+  in-band exchange.
 - A directory cannot make an exchange weaker through OTK material. An OTK
   record it alters, or takes from another identity, party, context or
   signed prekey, fails verification, and one it withholds fails
@@ -4537,10 +5352,97 @@ Qualifications:
   made by the Go language or compiler. The package does not use the experimental
   `runtime/secret`. "Erased and irrecoverable" depends on the process and
   storage environment as well as this package's `Zero` calls.
-- There is no automatic post-compromise ratchet. Record rekey recovers only
-  when the carried rekey secret or the rekey input remains pseudorandom
-  conditioned on the other (section 11; [AKE-COMP] rests this on HMAC-PRF
-  and HASH); compromise of both inputs compromises the next epoch.
+- Without an in-band signer there is no automatic post-compromise ratchet, and
+  with one there is no per-message DH ratchet. Record rekey recovers only when
+  the carried rekey secret or the rekey input remains pseudorandom conditioned
+  on the other (section 11; [AKE-COMP] rests this on HMAC-PRF and HASH);
+  compromise of both inputs compromises the next epoch. A Driver or a Link with
+  an in-band signer starts in-band rekeys by itself, on the schedule of section
+  12, each from a signed X25519 and ML-KEM-1024 exchange; each recovers under
+  the same condition, with the rekey input of its exchange, and one that
+  completes heals the channel against a party that holds its state, has neither
+  identity key and cannot use either endpoint's signer, as the bullet on the
+  in-band rekey above says, within the limits of the next bullet.
+- Signed in-band rekeys do not cover the following. A read of an endpoint's
+  memory that includes a pending value of a transition exposes what that value
+  determines and what descends from it, and no one such value by itself gives an
+  epoch of another transition. A pending candidate's epoch root gives the
+  chains, the admission key and the confirmation values of that candidate's
+  epoch, as section 11 says, and not its carried rekey secret, which is a
+  separate value. A whole pending candidate, a staged or committed transition,
+  or the derived epoch of an answer that is being signed holds that epoch's keys
+  together with its carried rekey secret, and exposes that one transition. Where
+  the Channel then follows that transition, the carried rekey secret it goes on
+  with is the disclosed one, and the transition after it is protected only by a
+  rekey input that stays hidden; a candidate that is discarded or superseded
+  leaves the carried rekey secret of the transition the Channel does follow as
+  it was. The keys a staged receive state has derived let their holder read and
+  forge records of the next epoch in that one direction, at the positions those
+  keys determine. The secrets of an outstanding offer expose the rekey input of
+  the exchange. So do the working values of an answer being made before its
+  epoch is derived, from the moment the call has drawn its X25519 scalar, which
+  together with the ML-KEM shared secret gives that input; between its
+  encapsulation and that draw it holds the ML-KEM shared secret alone, which
+  does not give the input. The rekey input gives the next epoch only to a party
+  that also has the carried rekey secret of the epoch that the exchange starts
+  from. A party that holds the state of a Channel and can also use that
+  endpoint's signer, or holds its identity key, makes offers and answers as the
+  endpoint does, and no in-band rekey heals the channel against it. A rekey from
+  a handshake differs between the two: use of the in-band signer, which signs
+  the two in-band messages and nothing else, does not make a handshake, so a
+  rekey from a fresh handshake heals against a party that has the channel state
+  and that signer only; against one that holds the identity key it does not (the
+  compromise of the initiator, above). Where the identity key is in the process
+  that holds the Channel, a compromise that reads the whole process has both,
+  and the claim covers only a disclosure of channel state that leaves the
+  identity key out. A party that holds the current admission key and can add
+  frames to the path keeps in-band rekeys from completing, as the claim above
+  says (section 12). An in-band rekey signs and verifies with ML-DSA-87 and
+  Ed25519 and runs its X25519 outside FIPS enforcement, as the handshake does,
+  and is available where the handshake is. An analysis of these claims has to
+  tell four cases apart: a reveal of the active Channel state, a reveal of a
+  pending value, use of the signer, and delay alone.
+- A replaced channel that a Link keeps is still accepted on. A Link with an
+  in-band signer keeps a channel that an adoption replaced, for receiving only,
+  for one rekey timeout `T` from the latest time after the zero time that it had
+  been given at the replacement, and at most 8 such channels (section 13). On a
+  clock still before the zero time at the replacement, the window ends `T` after
+  the zero time, even where the clock then runs on across it, so one replaced
+  `T` before the zero time is kept for `2 T`; on a clock that never reaches the
+  zero time, the window does not end through time at all, and acceptance then
+  ends only in the other ways below. In that time it delivers the application
+  data that opens on the kept channel, which is authenticated under that
+  channel's keys and under nothing newer, reports it with that channel's tag,
+  and passes on that channel's loss reports. An adoption therefore does not end
+  at once what the replaced channel's keys are accepted for. A party that holds
+  that channel's sending state can have records of its own making delivered, and
+  can hide losses in those reports, until the endpoint destroys the kept
+  channel: at its time, or earlier where a ninth kept channel displaces it or
+  the Link is destroyed; a replaced channel whose Driver cannot be used is not
+  kept at all. Acceptance ends earlier as well where the kept channel's
+  receiving direction enters an epoch the party does not have, one that a
+  responder had committed to or that an initiator had activated its sending
+  direction in before the channel was replaced; and on such a kept channel of an
+  initiator, whose receiving direction has not followed yet, where the receive
+  grace of section 11 is used up. The ordinary checks of a record apply
+  throughout. This matters where the replacement is the remedy, as after the
+  identity check, the key age limit and three aborted rekeys in a row: the old
+  keys count for nothing only once the kept channel is destroyed, and data
+  delivered under a tag other than that of the channel in use is to be judged as
+  data of the replaced channel. The new channel's keys are not affected. A Link
+  without a signer keeps no replaced channel. [AKE-COMP] states this with its
+  bounds on a Driver and a Link.
+- The ephemeral secrets of an in-band rekey meet the standard library's
+  limits named above. The initiator holds its X25519 scalar and its
+  ML-KEM-1024 decapsulation key from its offer until the answer completes
+  it or the offer is withdrawn, and a read of its memory in that time
+  yields them. The implementation clears its own copies then;
+  `crypto/ecdh` and `crypto/mlkem` keep copies that it cannot reach or
+  clear, and the encapsulation's randomness is cleared through the slice
+  the library returns, as for a handshake. The two signatures are public.
+  What signing leaves in memory is as for every signature of the identity
+  key and is not searched for by the record layer, whose stack and heap
+  searches are for the keys it derives itself.
 - The Link claims are about what an adoption or a confirmation establishes
   at the moment it happens. Neither endpoint learns from them that its peer
   still holds the channel afterwards.
@@ -4580,24 +5482,26 @@ Qualifications:
   start, and longer than any `h` where the step was `T` or more. The
   responder that takes the copy adopts a channel whose initiator has given
   it up, destroys the channel both endpoints held (rules 7 and 9) and
-  reports the adoption (`LinkReplaced`). Its confirmation is not answered,
-  and exactly `T / 2` after the copy it gives the channel up and reports
-  that it has none (`LinkDown`). The initiator reports nothing at the
-  copy: it goes on sealing on the channel it had, and the responder drops
-  those records (`ErrNoChannel`). What the responder seals on the channel
-  it adopted reaches the initiator under a tag that names nothing there,
-  the probe that this starts (rule 12) fails `T / 2` later, and the
-  initiator reports the channel stalled (`LinkStalled`), and again for
-  each probe that a hint of the responder's starts. The pair has one
-  channel again after one more handshake. Where the responder can start
-  one, its own follows `T / 2` and a delay of 1 to 1.5 `r` after the copy
-  (rule 9), whatever the initiator's request step holds. Where it cannot,
-  the pair waits for the initiator's next request, the delay drawn after
-  the attempt's end: as far as `13 T` after the attempt started where the
-  step stood at its ceiling. The initiator has sought beside the channel
-  it held since that attempt began, so a hint of the responder's that
-  reaches it once that seek has lasted `8 T` brings the request forward,
-  where that comes first (rule 13).
+  reports the adoption (`LinkReplaced`). With an in-band signer it does not
+  destroy that channel at once: it keeps it for receiving for `T` (section 13),
+  and what the initiator goes on sealing on it is opened and delivered there for
+  that time; the rest of this case is told for a pair without one. Its
+  confirmation is not answered, and exactly `T / 2` after the copy it gives the
+  channel up and reports that it has none (`LinkDown`). The initiator reports
+  nothing at the copy: it goes on sealing on the channel it had, and the
+  responder drops those records (`ErrNoChannel`). What the responder seals on
+  the channel it adopted reaches the initiator under a tag that names nothing
+  there, the probe that this starts (rule 12) fails `T / 2` later, and the
+  initiator reports the channel stalled (`LinkStalled`), and again for each
+  probe that a hint of the responder's starts. The pair has one channel again
+  after one more handshake. Where the responder can start one, its own follows
+  `T / 2` and a delay of 1 to 1.5 `r` after the copy (rule 9), whatever the
+  initiator's request step holds. Where it cannot, the pair waits for the
+  initiator's next request, the delay drawn after the attempt's end: as far as
+  `13 T` after the attempt started where the step stood at its ceiling. The
+  initiator has sought beside the channel it held since that attempt began, so a
+  hint of the responder's that reaches it once that seek has lasted `8 T` brings
+  the request forward, where that comes first (rule 13).
 
   *A copy of the responder's lost record.* The responder adopted on the
   initiator's echo, every record it sealed on the channel was lost, it
@@ -4639,12 +5543,14 @@ Qualifications:
   openers of one channel. It is made to the receiver only: the sender is
   not told. A holder of the old epoch's keys can hide, in one
   report, as many losses as records it forges in that epoch. Records sealed
-  on a channel that is replaced or given up are counted nowhere.
+  on a channel that is replaced or given up are counted nowhere, except that a
+  Link with an in-band signer goes on opening, counting and reporting on a
+  replaced channel for as long as it keeps it for receiving (section 13).
 - Identity hiding is not provided. An `InitialMessage` carries both party
   identifiers and the initiator's identity key in clear (section 8), for a
-  new channel and for every rekey. A Link's channel tag is constant for the
-  life of its channel and follows the handshake on the record path in the
-  answer or refusal frame, so an observer of both paths knows which two
+  new channel and for every rekey handshake. A Link's channel tag is constant
+  for the life of its channel and follows the handshake on the record path in
+  the answer or refusal frame, so an observer of both paths knows which two
   identities a record stream belongs to (section 13).
 - Party-name trust, directory transparency, metadata privacy, traffic analysis,
   established-session replay/ordering, and device/replica synchronization are
@@ -4689,10 +5595,11 @@ under its fenced-authority premise.
 - No fixed vector pins the encodings this document leaves to the
   application (how an `InitialMessage` and its first record travel on the
   handshake path, and a hint), a Link's purpose record for a new channel as
-  sealed bytes (its layout is checked, and the sealed vector is the rekey
-  form), or any timer. The procedures of sections 11 to 13 are exercised
-  between
-  two endpoints of this implementation only.
+  sealed bytes (its layout is checked, and the sealed vector is the rekey form),
+  an in-band offer or answer of a Link's own channel (the Link's in-band frames
+  carry the messages of the channel of `initial_root`, section 14), or any
+  timer. The procedures of sections 11 to 13 are exercised between two endpoints
+  of this implementation only.
 - Refusals have fixed vectors for signatures only
   (`testdata/kat-signatures.json`, section 17), and section 17 says which
   of those refusals no vector separates from another rule. No vector file
@@ -4727,7 +5634,42 @@ under its fenced-authority premise.
   `cryptography` package's where it is installed, and otherwise the
   project's own Python AES-256-GCM, the one the implementation above uses.
   Run with `cryptography` 43.0.0 and run with that fallback, it gives the
-  checked-in file byte for byte, and its output must equal that file.
+  checked-in file byte for byte, and its output must equal that file. The
+  in-band rekey cases take the Ed25519 and X25519 keys of their identities
+  from the project's own Python, and the ML-DSA-87 components of their
+  identities and signatures, which it cannot compute, from the pinned
+  `record/testdata/inband-mldsa.json`; package `ake`'s tests reproduce those
+  components and the complete signatures by deterministic signing. The
+  X25519 public values, the ML-KEM-1024 values and the two shared secrets
+  of each exchange are inputs of the script, which does not compute them;
+  a Go test reproduces them from the primitives and the fixed scalars, key
+  seed and encapsulation randomness. The in-band frames of the `driver` and
+  `link` blocks are composed by the script from the first case's core, signature
+  and admission tag, so they rest on the same inputs; a Go test has two Drivers
+  make and accept the Driver's frames byte for byte.
+- The in-band rekey of section 11 has those vectors, tests of the
+  implementation, a handwritten argument in [AKE-COMP], four CryptoVerif games
+  for selected steps of it and one symbolic model, and no temporal model.
+  That argument is conditional: it takes ML-KEM security or the X25519
+  premise for the rekey input, with the derivation of that input modeled
+  as a second random oracle on both routes; the
+  unforgeability of a signature component under the two in-band labels
+  for the origin of an offer and of an answer; and state premises for the
+  order of checks. It keeps the four cases of section 17 apart and states
+  bounds, not completion, for a holder of Channel state that blocks
+  frames. The tests alter the fields of an offer and
+  of an answer and require the refusal section 11 specifies; they give a
+  party a copy of a channel's state and no identity key and find that it
+  cannot pin the responder, supersede a commitment with an exchange of its
+  own, move either end into an epoch or cancel a handshake in flight; a
+  genuine confirmation of a later attempt, which such a party can delay
+  and cannot make, supersedes a commitment that is not yet promoted
+  (section 11); and they hold the Driver's
+  schedule and limits and the Link's escalation, identity check and key
+  age limit to sections 12 and 13. Four of the CryptoVerif games of this section
+  check selected steps of that argument, as the item on those games says, and
+  one ProVerif model states its cases as structural checks, as the item on those
+  models says.
 - `crypto/mlkem` key generation is checked against one NIST ACVP
   key-generation case. In the isolated conformance module, CIRCL is checked
   against one NIST ACVP encapsulation case and then produces a ciphertext for
@@ -4741,11 +5683,10 @@ under its fenced-authority premise.
   encapsulation case's randomness `m` through `crypto/mlkem/mlkemtest`,
   gives the case's ciphertext and shared secret byte for byte, and the
   conformance module's for the key-generation case's key.
-- Twenty-eight CryptoVerif source games in `formal/cryptoverif/`, checked in
-  46 configurations with CryptoVerif 2.13, prove 76 query instances covering
-  selected handshake, Session-record, ratchet, rekey
-  and Link-derivation steps in
-  the computational model, each with a bound that CryptoVerif derives from
+- Thirty-two CryptoVerif source games in `formal/cryptoverif/`, checked in 51
+  configurations with CryptoVerif 2.13, prove 91 query instances covering
+  selected handshake, Session-record, ratchet, rekey and Link-derivation steps
+  in the computational model, each with a bound that CryptoVerif derives from
   the interfaces the game names. They prove: the origin of a responder's
   signed prekey and one-time prekey; non-injective signed-content origin at
   the responder's repeatable initiator-signature check; and injective origin
@@ -4771,6 +5712,37 @@ under its fenced-authority premise.
   combiner step composed with EXPAND and AEAD. The checker also requires
   the proof with the carried secret hidden to fail for a combiner that
   XORs two shares each computed from one input alone.
+  Four games concern the in-band rekey of section 11. Two concern the rekey
+  input of an exchange, with one offer, answers to offers that carry its ML-KEM
+  key in one game and its X25519 value in the other, and one completion: one
+  with the X25519 scalars given to the attacker and the offer's ML-KEM key
+  hidden, under ML-KEM IND-CCA with many challenge encapsulations; one with the
+  ML-KEM seed and coins given to the attacker and the two X25519 scalars hidden,
+  on a Gap-DH interface for a group of prime order with curve inputs only. Each
+  proves that, where the completion is on the answer to the offer itself in the
+  offer's context, the answering endpoint and the completing endpoint derive the
+  same rekey input, and that this input is secret at either. A completion on
+  another answer returns what it derives, and one whose epoch or attempt is not
+  the offer's derives nothing; in the game with the ML-KEM key hidden, neither
+  does one whose ciphertext the game's decapsulation refuses. Both take the
+  derivation of the rekey input as a random oracle on the transcript and the two
+  shared secrets, the transcript hash as an injective constructor and ML-KEM as
+  perfectly correct, so their bounds have no term for a transcript collision or
+  a decapsulation failure.
+  Both keep the binding and the channel instance identifier in the transcript:
+  the checker requires each proof to fail without either one. One game proves
+  the secrecy of a root's two chain seeds, initial carried rekey secret,
+  admission key and channel instance identifier, each against an attacker that
+  holds the other four, and of the first three against an attacker that is given
+  the admission key and the identifier. One proves, once for each surviving
+  signing component, that an offer accepted against an identity has a signature
+  of that identity on the same binding, channel instance identifier and core,
+  and an accepted answer one on the same binding, identifier, offer core and
+  answer core; it does not say which party caused the signature. The two games
+  on the rekey input have one offer slot. None of the four lets the attacker
+  choose to reveal a pending value; the two on the rekey input give out the
+  offer's X25519 scalar or the seed of its ML-KEM key by construction. None
+  models the order of an endpoint's checks or the cases of section 17.
   Additional games check mixed Session/Envelope signed-content origin through
   their shared take; one selected derived-key confidentiality path through
   separate DPRF-1, DPRF-2 and EXPAND steps; a repeated-query real/ideal
@@ -4829,9 +5801,9 @@ under its fenced-authority premise.
   do not establish the general rollback-aware simulation of [AKE-COMP]. The
   rekey games take HMAC-PRF for the hidden input and, for HASH, a collision
   statement on HMAC under the attacker's input. The two rekey-route games,
-  the confirmation-origin game, the restored-Link game and the chosen-salt
-  game use a one-point Extract interface. Each hidden 32-byte root
-  supplies a single 48-byte PRK shared by its siblings. A separate
+  the confirmation-origin game, the in-band admission game, the restored-Link
+  game and the chosen-salt game use a one-point Extract interface. Each hidden
+  32-byte root supplies a single 48-byte PRK shared by its siblings. A separate
   equivalence expresses that interface through the two compression steps
   in section 17. Its consumers use the same oracle bodies and charge the
   root count and reduction time at each application. In the Link games, the
@@ -4951,7 +5923,7 @@ under its fenced-authority premise.
   exactly the model, each configuration, the README and the checker with
   their current hashes, and that `formal/temporal/RESULTS.md`, which records
   the run and its state counts, names that manifest.
-- ProVerif 2.05 matched all 336 planned outcomes for this suite across the typed and default untyped modes.
+- ProVerif 2.05 matched all 408 planned outcomes for this suite across the typed and default untyped modes.
   `formal/proverif/RESULTS.md` records the vectors and pins the replay plan and source manifest. The models in `formal/proverif/` cover secrecy, agreement,
   prekey-compromise impersonation resistance,
   both halves of hybrid forward secrecy, trusted-but-malicious peer confusion,
@@ -4973,6 +5945,30 @@ under its fenced-authority premise.
   attempt the responder committed to, that the responder activates only one
   the initiator activated, and that a superseded commitment is never one the
   initiator activates; `formal/proverif/README.md` lists what it leaves out.
+  One model of the in-band rekey of section 11 takes a Channel's root as a fresh
+  value that its two endpoints hold and lets them run any number of offers and
+  answers toward one next epoch, with attempt numbers that the attacker chooses.
+  Its checks are structural. A party without the Channel's state does not learn
+  the next epoch, and no frame other than one the peer made passes the admission
+  tag, although that party holds both identity keys and the secrets of every
+  offer and answer. A party that holds the active state of two Channels of one
+  pair and binding, neither identity key and no use of a signer does not learn
+  the next epoch of an in-band rekey that completes, and has an endpoint accept
+  only an offer or an answer that the peer's own call signed for the same
+  binding, channel instance identifier and cores. Where the two endpoints follow
+  one in-band exchange that they ran honestly and outside the attacker's
+  scheduling, and whose whole candidate is disclosed, the epoch after a further
+  in-band rekey stays secret; where that candidate's epoch root alone is
+  disclosed it stays secret also when the secrets of every offer and answer of
+  that further rekey are disclosed, each once its frame is sent. Controls find
+  that the holder reads the epoch it holds and has a frame of its own reach the
+  responder's signature check, that with the use of the initiator's in-band
+  signer it has an offer of its own accepted and reads the next epoch, and that
+  a whole candidate with the secrets of the further exchange gives the epoch
+  after it. Given a replacement, a Channel that replaces one is a fresh root in
+  the model, which contains no handshake, attempt order, limit or timer;
+  `formal/proverif/README.md` lists what it leaves out, and which pending values
+  of section 17 it expresses and which it does not.
   Nine models of a Link's new-channel exchange check the Link claims of
   section 17 that name them: seven share one description of a single
   exchange, one gives two lives of a responder the same handshake, and one,
@@ -5281,7 +6277,7 @@ makes no SP 800-208 validation claim.
 ## 21. References
 
 - [AKE-COMP] The ake project maintainers. "Conditional Security Analysis of
-  ake-pq-v1." Project technical note, November 2026.
+  ake-pq-v1." Project technical note, December 2026.
   [`formal/computational/ake.pdf`](formal/computational/ake.pdf).
 
 - [X3DH] M. Marlinspike, T. Perrin. "The X3DH Key Agreement Protocol." Signal,
@@ -5351,7 +6347,9 @@ Link's.
 | `0x01` | control frame, 42 bytes; direction `0x00` confirmation, `0x01` reply | section 12 |
 | `0x02` | answer, a Link's only | section 13 |
 | `0x03` | refusal, a Link's only | section 13 |
-| `0x04` to `0xFF` | reserved | |
+| `0x04` | in-band offer, with an in-band signer only | sections 11 and 12 |
+| `0x05` | in-band answer, with an in-band signer only | sections 11 and 12 |
+| `0x06` to `0xFF` | reserved | |
 
 ### Record types (sections 12 and 13)
 
@@ -5416,6 +6414,14 @@ encryption from every other. `ake-pq-v1` is the prefix of the suite string
 | `ake-record-rekey-rs-v1` | the next rekey secret | section 11 |
 | `ake-record-rekey-sx-v1` | a rekey's public HMAC after the shares | section 11 |
 | `ake-record-rekey-confirm-v1` | a rekey confirmation's tag | section 11 |
+| `ake-record-inband-admit-v1` | an epoch's admission key | section 11 |
+| `ake-record-inband-offer-v1` | the tag of an in-band rekey offer | section 11 |
+| `ake-record-inband-answer-v1` | the tag of an in-band rekey answer | section 11 |
+| `ake-record-inband-transcript-v1` | the hash of an in-band rekey exchange | section 11 |
+| `ake-record-inband-rekey-input-v1` | the rekey input of an in-band rekey | section 11 |
+| `ake-record-inband-offer-sig-v1` | the signed input of an in-band rekey offer | section 11 |
+| `ake-record-inband-answer-sig-v1` | the signed input of an in-band rekey answer | section 11 |
+| `ake-record-channel-instance-v1` | a channel's instance identifier | section 11 |
 | `ake-record-driver-v1` | the associated data of a Driver's records | section 12 |
 | `ake-record-handshake-purpose-v1` | the 1-byte purpose record | section 12 |
 | `ake-record-channel-tag-v1` | the export a channel tag is cut from (reserved) | section 13 |
@@ -5454,6 +6460,15 @@ within the limits below (section 2).
 | a Link control frame | 50 bytes: the channel tag and the Driver's 42-byte control frame | section 13 |
 | rekey confirmation and reply | 40 bytes | section 11 |
 | rekey candidates a responder holds | at most 4 | section 11 |
+| in-band candidates a responder holds | at most 1, beside the others, and one more while an answer is being made | section 11 |
+| admission key, channel instance identifier | 32 bytes each | section 11 |
+| the core of an in-band offer or answer | 1608 bytes | section 11 |
+| the signature of an in-band offer or answer | 4691 bytes | section 11 |
+| in-band offer, in-band answer | 6331 bytes each: the core, the signature and the 32-byte admission tag | section 11 |
+| a Driver in-band frame | 6332 bytes: the frame kind and the offer or the answer | section 12 |
+| a Link in-band frame | 6340 bytes: the channel tag and the Driver's 6332-byte in-band frame | section 13 |
+| rekeys aborted in a row, with an in-band signer | 3, of either kind: then a Driver requires a rebuild and a Link seeks a new channel | sections 12 and 13 |
+| replaced channels a Link keeps for receiving, with an in-band signer | at most 8 | section 13 |
 | replay window | default 64, at most 4096 | section 10 |
 | `MaxSkip` | default the smaller of the replay window and 64, at most the replay window | section 10 |
 | `RekeyGrace` | default 64, at most 4096 | section 11 |
@@ -5471,8 +6486,9 @@ within the limits below (section 2).
 ### Timers
 
 `r` is the resend interval and `T` the rekey timeout; both are chosen by the
-application, and a Link requires `16 r <= T <= 32 r`. Nothing here has a
-fixed default.
+application, and a Link requires `16 r <= T <= 32 r`. The schedule of an
+endpoint with an in-band signer has the defaults its four rows give;
+nothing else here has a fixed default.
 
 | Timer | Value | Defined in |
 |---|---|---|
@@ -5481,8 +6497,20 @@ fixed default.
 | a repeated reply | at most one per `r` | section 12 |
 | a rekey attempt before the initiator aborts it | `T` | section 12 |
 | an epoch opener kept by the responder | `T` after it activated | section 12 |
-| unnamed rekey candidates before the responder destroys them | `T` after the last handshake | section 12 |
+| unnamed rekey candidates before the responder destroys them | `T` after the last handshake; with an in-band signer, also after an in-band answer made anew, or at the deadline of a step that expires, where that is later, committed or not, and a cached answer sent again moves nothing | section 12 |
 | loss reported as unknown | `T` after entering the epoch | section 12 |
+| retransmission of an in-band offer | every `r` | section 12 |
+| a repeated in-band answer | at most one per `r` | section 12 |
+| a new in-band answer | at most one per `r` | section 12 |
+| in-band signatures that fail verification | at most 4 within any `r`, at each endpoint | section 12 |
+| an in-band attempt, from its offer to its reply | `T` | section 12 |
+| a call to the in-band signer | its context ends at most `T` of real time after the Driver made it, when it began the step that signs, or earlier; a signer that does not heed its context is not stopped | section 12 |
+| the next in-band attempt after an aborted one | one `RekeyInterval` after the abort | section 12 |
+| `RekeyInterval` | default 2 minutes | section 12 |
+| `RekeyAfterRecords` | default `2^20` application records | section 12 |
+| `IdentityInterval` | default 1 hour; the endpoint with the higher key waits 1.25 times its interval | section 13 |
+| `MaxKeyAge` | default 2 hours | section 13 |
+| a replaced channel kept for receiving | `T` from the latest time after the zero time given at the replacement; replaced on a clock still before the zero time, until that span after the zero time, and with no end in time on a clock that never reaches it | section 13 |
 | a channel attempt, from its start to its adoption | `T` | section 13 |
 | a channel candidate's life | `T` | section 13 |
 | eviction of the oldest candidate from a full table | once it is `T / 4` old | section 13 |

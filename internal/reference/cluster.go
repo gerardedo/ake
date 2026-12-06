@@ -27,35 +27,63 @@ const (
 //
 // # Trust model: two tiers
 //
-// Possession of the cluster secret is what defines membership. From it,
-// two keys are derived:
+// The roster is what defines membership. Join pins the newcomer's identity
+// at every member and every member's at the newcomer, and hands the
+// newcomer the initial key; Leave removes those pins once a new epoch has
+// committed. Two keys protect group traffic:
 //
 //   - The rotating group key is the CONFIDENTIAL channel. A committed
-//     membership change selects a fresh epoch. Traffic sealed under the
-//     committed post-leave epoch cannot be opened by the leaver, and the
-//     post-join epoch cannot open pre-join traffic. Group data travels here.
-//     A remaining straggler can still hold and send under the retired epoch,
-//     however, so production code must fence stale epochs and recover or
-//     evict stragglers before treating the change as converged.
-//   - The eternal initial key is the RECOVERY channel. It is derived
-//     deterministically from the cluster secret, never rotates, and is
-//     therefore held by everyone who ever joined — including a member that
-//     has since left. It carries recovery signalling ("the epoch advanced,
-//     recover now"), NOT confidential data. A former member reading or
-//     forging fallback traffic is expected and harmless, because the
-//     fallback carries nothing secret and never carries the current group
-//     key.
+//     membership change selects a fresh epoch, whose key the coordinator
+//     draws at random and delivers over pairwise ake: no epoch key is
+//     derived from another key or from the cluster secret. Traffic sealed
+//     under the committed post-leave epoch cannot be opened by the leaver,
+//     and the post-join epoch cannot open pre-join traffic. Group data
+//     travels here. A remaining straggler can still hold and send under the
+//     retired epoch, however, so production code must fence stale epochs
+//     and recover or evict stragglers before treating the change as
+//     converged.
+//   - The eternal initial key is the RECOVERY channel. NewCluster derives it
+//     once from a random cluster secret and then clears the secret, so no
+//     one holds the secret afterwards. Join gives every member a copy of
+//     the derived key; it never rotates, and is therefore held by everyone
+//     who ever joined — including a member that has since left. It carries
+//     recovery signalling ("the epoch advanced, recover now"), NOT
+//     confidential data. A former member reading or forging fallback
+//     traffic is expected and harmless, because the fallback carries
+//     nothing secret and never carries the current group key.
 //
 // This is why revoking a member is a two-step idea. Leave makes a new group
 // epoch canonical; confidential traffic sealed under that epoch excludes the
 // departed member. It does NOT make retired-epoch traffic confidential from
 // that member: an unfenced straggler may still send with the old key they
-// share. Nor does it revoke the departed member's possession of the cluster
-// secret (and thus the eternal initial key). Production code fences old
-// epochs and repairs stragglers before declaring convergence. Truly retiring
-// the trust root requires rotating the cluster secret itself and re-deriving
-// the initial key for the remaining members — a heavier operation an
-// application performs on compromise, not on every routine leave.
+// share. Nor does it take back the departed member's copy of the eternal
+// initial key. Production code fences old epochs and repairs stragglers
+// before declaring convergence. Truly retiring the trust root requires
+// replacing the initial key for the remaining members — a heavier operation
+// an application performs on compromise, not on every routine leave.
+//
+// A group key goes to a member as the first payload of a handshake toward
+// it (transferKey), before any reply from that member and whether it is
+// live or not. That is this example's policy, and what authorizes the
+// delivery differs in two cases:
+//
+//   - A member of the committed roster, which the PREPARE of a rotation or
+//     Recover reaches, is authorized by that roster and the identity pinned
+//     for it.
+//   - A newcomer is reached by the PREPARE of its own Join, before the
+//     quorum has decided. Join has pinned its identity and added it to the
+//     roster provisionally, and the decision to admit it, which the caller
+//     of Join made, authorizes it to receive the candidate key. Where that
+//     rotation does not commit, no member activates the candidate and the
+//     Join is rolled back, which closes the newcomer's Party, but the
+//     newcomer may have been sent the candidate first.
+//
+// Either way only the holder of the prekeys that identity signed can open
+// the payload. It is the offline delivery of a key the application manages,
+// which the package documentation of ake describes under "One-shot
+// messages", here over a handshake rather than an ake.Envelope. A deployment
+// whose policy requires a live peer confirms the session first and sends
+// the key afterwards.
 //
 // # Membership operations
 //
@@ -107,10 +135,10 @@ type clusterKeys struct {
 	initialKey []byte
 }
 
-// NewCluster returns an empty cluster over a fresh directory, with a fresh
-// random cluster secret from which every member derives the eternal
-// initial recovery key. It reports an entropy or derivation failure as an
-// error.
+// NewCluster returns an empty cluster over a fresh directory. It derives the
+// eternal initial recovery key from a fresh random cluster secret, clears
+// the secret, and keeps the key for Join to hand to every member. It
+// reports an entropy failure as an error.
 func NewCluster() (*Cluster, error) {
 	secret := make([]byte, 32)
 	if err := readSystemRandom(secret); err != nil {
@@ -156,9 +184,11 @@ func (c *Cluster) Members() []string {
 // mints the initial group key. Every later join rotates the group key to a
 // fresh epoch that includes the newcomer, so the newcomer only ever holds
 // the post-join epoch and cannot decrypt group traffic sealed before it
-// joined (backward secrecy across joins). The newcomer also derives the
-// eternal initial key — the trust-root recovery channel, which is not
-// confidential across membership changes (see the Cluster docs).
+// joined (backward secrecy across joins). The newcomer also receives a copy
+// of the eternal initial key — the trust-root recovery channel, which is not
+// confidential across membership changes (see the Cluster docs). A Join that
+// fails removes the pins it installed at existing members, with the pending
+// handshakes they retained under them.
 func (c *Cluster) Join(id string) (*Party, error) {
 	if c == nil || c.destroyed {
 		return nil, fmt.Errorf("reference: cluster is permanently destroyed")
@@ -191,7 +221,7 @@ func (c *Cluster) Join(id string) (*Party, error) {
 		delete(c.members, id)
 		c.dir.Remove(id)
 		for _, peer := range insertedAt {
-			delete(peer.peers, id)
+			peer.untrust(id)
 		}
 		return nil, errors.Join(cause, p.Close())
 	}
@@ -250,6 +280,11 @@ func (c *Cluster) Join(id string) (*Party, error) {
 // PREPARE failed retains the retired epoch that the leaver also holds. Only
 // traffic sealed under the committed new epoch excludes the leaver; production
 // code must identify and fence such stragglers until they recover.
+//
+// On commit every remaining member removes its pin for the leaver and
+// evicts and zeroes the pending handshakes it retained under that pin, so a
+// first record the leaver staged while it was trusted cannot be opened
+// later (see Party.Receive).
 func (c *Cluster) Leave(id string) error {
 	if _, ok := c.members[id]; !ok {
 		return fmt.Errorf("reference: member %q not in cluster", id)
@@ -284,7 +319,7 @@ func (c *Cluster) Leave(id string) error {
 	delete(c.members, id)
 	c.dir.Remove(id)
 	for _, peer := range c.members {
-		delete(peer.peers, id)
+		peer.untrust(id)
 	}
 	c.coordinator = coordID
 	return nil
@@ -380,10 +415,11 @@ func (c *Cluster) RekeyExcluding(unreachable ...string) error {
 // freshness, monotonicity, or rollback check. Production recovery must derive
 // the canonical epoch from an ordered durable decision log and never accept a
 // decision older than the member's persistent log-position high-water mark.
-// Recovery requires 4DH, so the member must first publish a bundle containing
-// at least one one-time key if its bundle was withdrawn or exhausted. The
-// normal low-watermark replenishment follows a successful reservation and
-// therefore cannot repair an absent or empty bundle.
+// Recovery requires 4DH, so the member must first publish its bundle and at
+// least one signed one-time prekey record if its listing was withdrawn or
+// its one-time prekeys ran out. The normal low-watermark replenishment
+// follows a successful reservation and therefore cannot repair an absent
+// listing or an empty inventory.
 func (c *Cluster) Recover(id string) error {
 	if c == nil || c.destroyed || c.coordinator == "" {
 		return fmt.Errorf("reference: cluster has no live coordinator")

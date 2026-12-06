@@ -13,7 +13,9 @@ import (
 // identity, signed prekey, and hybrid one-time prekeys. A real application stores the exported
 // private values under authenticated encryption, atomically with their public
 // record, before publishing the bundle. The exported copies are caller-owned
-// secrets and must be scrubbed after the storage or restore operation.
+// secrets and must be scrubbed after the storage or restore operation. A
+// one-time prekey is restored only while the authoritative store holds no
+// tombstone for it.
 //
 // This restores the same signed-prekey epoch after a restart. Rotation is a
 // separate operation: generate and persist a new prekey before publishing it,
@@ -70,6 +72,12 @@ func Example_persistence() {
 		clear(otkKEMSeed)
 	}()
 
+	// tombstones stands in for the authoritative store's set of consumed and
+	// retired one-time prekeys. It is the store's, not this process's: a
+	// restart reads it from there, and an older copy of the private records
+	// brought back from a backup does not roll it back.
+	tombstones := map[ake.OneTimePreKeyID]struct{}{}
+
 	// After a restart, restore and validate the private material against the
 	// exact public record that was published.
 	restoredIdentity, err := ake.IdentityFromPrivate(identityPrivate, identityPublic)
@@ -90,6 +98,16 @@ func Example_persistence() {
 		panic(err)
 	}
 	defer restoredPrekey.Zero()
+	// A stored private record proves only that the key once existed. Before
+	// its private half is loaded, the authoritative tombstone decides
+	// whether it may exist now: one that was consumed stays gone, whatever
+	// copy of its private record survives.
+	if _, spent := tombstones[otkRecord.ID]; spent {
+		// A consumed key is not restored: an application deletes the
+		// surviving copy of its private record and goes on. None is
+		// consumed here, so the example stops if it ever happens.
+		panic("one-time prekey already consumed")
+	}
 	restoredOTK, err := restoredIdentity.OneTimePreKeyFromPrivate(
 		ake.OneTimePreKeyRestoreParams{
 			SignParams: params, SignedPreKeyPublic: x25519Public, ID: otkRecord.ID,

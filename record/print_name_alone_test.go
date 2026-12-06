@@ -4,12 +4,15 @@ package record
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"edo.dev/ake"
 )
 
 // nameAloneVerbs are the verbs a value is printed with to look for its
@@ -143,12 +146,14 @@ func printWhileUsed(t *testing.T, use func(), shown map[string]any, held []any) 
 }
 
 // channelSecrets returns copies of the live keys a Channel holds: its
-// chains, the rekey secrets, staged ones included, and the session binding.
+// chains, the rekey secrets and the admission keys, staged ones included,
+// and the session binding.
 func channelSecrets(c *Channel) map[string][]byte {
 	secrets := map[string][]byte{
 		"sending chain":   bytes.Clone(c.sendChain[:]),
 		"receiving chain": bytes.Clone(c.recv.chain[:]),
 		"rekey secret":    bytes.Clone(c.rekeySecret[:]),
+		"admission key":   bytes.Clone(c.admitKey[:]),
 		"binding":         bytes.Clone(c.binding[:]),
 	}
 	if c.pendingSendLive {
@@ -159,8 +164,27 @@ func channelSecrets(c *Channel) map[string][]byte {
 	}
 	if c.pendingRekeyLive {
 		secrets["staged rekey secret"] = bytes.Clone(c.pendingRekeySecret[:])
+		secrets["staged admission key"] = bytes.Clone(c.pendingAdmitKey[:])
 	}
 	return secrets
+}
+
+// valueSigner is an in-band signer that is a struct value, not a pointer,
+// and holds a credential inline, as an adapter of a key service can: fmt
+// prints its fields wherever it reaches the value.
+type valueSigner struct {
+	id         *ake.Identity
+	credential [32]byte
+}
+
+func (s valueSigner) Public() ake.PublicIdentity { return s.id.Public() }
+
+func (s valueSigner) SignInbandOffer(ctx context.Context, binding ake.SessionBinding, instance, offer []byte) ([]byte, error) {
+	return s.id.SignInbandOffer(ctx, binding, instance, offer)
+}
+
+func (s valueSigner) SignInbandAnswer(ctx context.Context, binding ake.SessionBinding, instance, offer, answer []byte) ([]byte, error) {
+	return s.id.SignInbandAnswer(ctx, binding, instance, offer, answer)
 }
 
 // valueReader is a LinkOptions.Rand that is a struct value, not a pointer,
@@ -257,6 +281,25 @@ func TestFmtPrintsAKeyHolderAsItsNameAlone(t *testing.T) {
 		"attempt's link-root export": bytes.Clone(attempting.attempt.base.key[:]),
 		"attempt's refusal key":      bytes.Clone(attempting.attempt.refusalKey[:]),
 	})
+
+	// An in-band signer that is a struct value with its credential inline is
+	// held two pointers deep as well, by a Channel, by its Driver and by a
+	// Link, which holds it from NewLink on, before it has any channel.
+	credential := []byte("signer-credential-marker-0123456")
+	valued := valueSigner{id: testIdentity(t, initiatorIdentityByte)}
+	copy(valued.credential[:], credential)
+	signerSecret := map[string][]byte{"signer's credential": credential}
+	signedA, _ := signedChannelsWith(t, valued, testIdentity(t, responderIdentityByte))
+	checkNameAlone(t, "Channel(…)", signedA, signerSecret)
+	checkNameAlone(t, "Driver(…)", newInbandDriver(t, signedA, inbandDriverOptions()), signerSecret)
+	signedOptions := linkTestOptions(n.b.party, n.a.party)
+	signedOptions.Signer = valueSigner{id: n.b.party.id, credential: valued.credential}
+	signed, err := NewLink(signedOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(signed.Zero)
+	checkNameAlone(t, "Link(…)", signed, signerSecret)
 
 	// A Rand reader that is a struct value with its seed inline is held two
 	// pointers deep as well, from NewLink on, and Options still returns the

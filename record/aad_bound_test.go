@@ -329,6 +329,6 @@ func TestNewDriverAndNewLinkRefuseAnAADNoRecordCanCarry(t *testing.T) {
 				`so Driver\.AAD is at most 2\^(\d+) - (\d+) bytes, or 2\^(\d+) - (\d+) on a (\d+)-bit platform, and NewLink refuses a longer one\.`,
 			[]string{decimal(linkAADFraming), "32", decimal(wide[2]), "31", decimal(narrow[2]), "32"},
 		},
-		{`when Channel\.StrictOrder is set, and when Driver\.AAD is longer than LinkOptions\.Driver allows, so that NewDriver would refuse the Driver of every channel\.`, nil},
+		{`when Signer's Public is not Local, and when Driver\.AAD is longer than LinkOptions\.Driver allows, so that NewDriver would refuse the Driver of every channel\.`, nil},
 	})
 }

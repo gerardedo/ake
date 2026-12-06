@@ -700,10 +700,10 @@ func TestAbortDocumentationNamesTheErrorThatSaysDiscardWasCalled(t *testing.T) {
 // succeeds, while the call it names as refused returns the error it names
 // and leaves the Rotation pending with the backend not called.
 func TestWayOnAfterAnAmbiguousPublishIsTheOneThePackageDocumentationGives(t *testing.T) {
-	found := regexp.MustCompile(`any other failed Publish: (\w+) again until it succeeds; (\w+) is refused with (\w+) because the candidate may be public;`).
+	found := regexp.MustCompile(`a Publish that reached the backend and failed other than with ErrNotPublished: from then on, (\w+) again until it succeeds; (\w+) is refused with (\w+) because the candidate may be public;`).
 		FindStringSubmatch(foldedComments(t, "doc.go"))
 	if found == nil {
-		t.Fatal("doc.go does not say what may follow any other failed Publish in the form this test reads")
+		t.Fatal("doc.go does not say what may follow a Publish that reached the backend and failed other than with ErrNotPublished in the form this test reads")
 	}
 	ctx := context.Background()
 	_, backend, m := newTestManager(t)

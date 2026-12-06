@@ -5,7 +5,7 @@ TECTONIC_VERSION = Tectonic 0.17.0
 
 # The PDF records its build time unless this is set. A fixed value makes two
 # builds of the same sources byte-identical, so SHA256SUMS can pin the PDF.
-export SOURCE_DATE_EPOCH = 1795910400
+export SOURCE_DATE_EPOCH = 1796515200
 
 all: ake.pdf
 

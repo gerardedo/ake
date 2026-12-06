@@ -280,7 +280,9 @@ func complementedMessageKey(chain *[32]byte) []byte {
 // A rekey leaves on the heap no copy of its epoch root once both Channels
 // have been zeroed: the initiator's staging step clears the array it
 // derives the root into, which escapes to the heap, and the responder's
-// candidate is cleared when it is committed. The epoch root is the output
+// candidate is cleared when it is committed. Nor is there a copy of the new
+// epoch's admission key, staged, in the candidate or promoted. The epoch
+// root is the output
 // of an HMAC of the package's own, run on the stack. Nor is there a pad of
 // the carried rekey secret, of the
 // rekey input or of the combined key the rekey combiner computes from them,
@@ -305,6 +307,8 @@ func TestRekeyLeavesNoEpochRootOnTheHeap(t *testing.T) {
 		complemented(&b.candidates[0].send),
 		complemented(&b.candidates[0].receive),
 		complemented(&b.candidates[0].rekeySecret),
+		complemented(&b.candidates[0].admitKey),
+		complemented(&a.pendingAdmitKey),
 	)
 
 	// A second staging step, whose rekey input the test takes from the
@@ -325,12 +329,79 @@ func TestRekeyLeavesNoEpochRootOnTheHeap(t *testing.T) {
 
 	verifyRekeyPair(t, a, b, confirmation)
 	activateRekeyPair(t, a, b)
+	roots = append(roots, complemented(&a.admitKey), complemented(&b.admitKey))
 	a.Zero()
 	b.Zero()
 	c.Zero()
 	d.Zero()
 	requireNoPadOnTheHeap(t, "the epoch root, its extracted PRK, the PRK's pad blocks and midstates, and the staged keys of the rekey, after Zero", roots)
 	requireNoPadOnTheHeap(t, "a pad of the carried rekey secret, of the rekey input or of the combined key, or the combined key, after Zero", combiner)
+}
+
+// An in-band rekey leaves on the heap, once both Channels have been zeroed,
+// no copy of the rekey input its exchange gives, of its epoch root and that
+// root's expansion forms, or of the keys it stages and promotes, and no pad
+// of the carried rekey secret, of that rekey input or of the combined key
+// the combiner computes from them, nor that combined key: the rekey input
+// is derived on the stack, and from there the rekey takes the path of a
+// full-handshake rekey. The shared secrets of the exchange are not looked
+// for: the standard library's X25519 and ML-KEM keep copies of values of
+// their own computation in memory the package cannot reach;
+// TestChannelInbandReleasesEphemerals holds that the package clears the
+// buffers it is handed. The garbage collector is off from before the rekey.
+func TestInbandRekeyLeavesNoEpochRootOnTheHeap(t *testing.T) {
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	a, b := signedChannels(t)
+	offer, err := a.OfferInbandRekey(testCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := b.AnswerInbandRekey(testCtx, offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := b.rekeySecret
+	combiner := complementedInbandInputForms(t, a, &q, offer, answer)
+	clear(q[:])
+	roots := complementedRootExpansionForms(&b.inband.root)
+	roots = append(roots,
+		complemented(&b.inband.send),
+		complemented(&b.inband.receive),
+		complemented(&b.inband.rekeySecret),
+		complemented(&b.inband.admitKey),
+	)
+	confirmation, err := a.CompleteInbandRekey(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots = append(roots,
+		complemented(&a.pendingSend),
+		complemented(&a.pendingRecv.chain),
+		complemented(&a.pendingRekeySecret),
+		complemented(&a.pendingAdmitKey),
+	)
+	verifyRekeyPair(t, a, b, confirmation)
+	activateRekeyPair(t, a, b)
+	roots = append(roots, complemented(&a.admitKey), complemented(&b.admitKey))
+	a.Zero()
+	b.Zero()
+	requireNoPadOnTheHeap(t, "the epoch root of an in-band rekey, its extracted PRK, the PRK's pad blocks and midstates, and the staged keys of the rekey, after Zero", roots)
+	requireNoPadOnTheHeap(t, "the in-band rekey input, a pad of it, of the carried rekey secret or of the combined key, or the combined key, after Zero", combiner)
+}
+
+// complementedInbandInputForms returns, complemented, the rekey input of
+// the exchange of offer and answer, which the initiator a has offered and
+// not completed, and what complementedCombinerKeys returns for the carried
+// rekey secret q and that input. It computes the input in a frame of its
+// own, which has returned by the time the heap is dumped.
+//
+//go:noinline
+func complementedInbandInputForms(t *testing.T, a *Channel, q *[32]byte, offer InbandOffer, answer InbandAnswer) [][]byte {
+	input, prk := inbandInputOf(t, a, offer, answer)
+	defer clear(input[:])
+	defer clear(prk[:])
+	return append(complementedCombinerKeys(q, &input, a.binding, 1), complemented(&input))
 }
 
 // complementedCombinerKeys returns, complemented, both pads of the carried

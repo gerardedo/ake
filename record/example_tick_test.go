@@ -34,21 +34,27 @@ func ExampleDriver_Tick() {
 		}
 		return a, b, cleanup
 	}
+	// newDriver makes a Driver of a Channel made from session. A Session
+	// that NewChannel refuses, and a Channel that NewDriver refuses, are
+	// still the caller's, so each is zeroed here.
 	newDriver := func(session *ake.Session) *record.Driver {
 		channel, err := record.NewChannel(session, record.ChannelOptions{})
 		if err != nil {
+			session.Zero()
 			panic(err)
 		}
 		driver, err := record.NewDriver(channel, record.DriverOptions{ResendInterval: 2 * time.Second, RekeyTimeout: time.Minute})
 		if err != nil {
+			channel.Zero()
 			panic(err)
 		}
 		return driver
 	}
 	aliceSession, bobSession, cleanup := pair()
 	defer cleanup()
-	alice, bob := newDriver(aliceSession), newDriver(bobSession)
+	alice := newDriver(aliceSession)
 	defer alice.Zero()
+	bob := newDriver(bobSession)
 	defer bob.Zero()
 
 	// A virtual clock: the example jumps to each wake time instead of
@@ -56,20 +62,38 @@ func ExampleDriver_Tick() {
 	start := time.Unix(1_800_000_000, 0)
 	now := start
 
-	// receive is the application's receive path for one endpoint. A frame
-	// that was dropped is no reason to skip the output.
+	// handle acts on one output of an endpoint's Driver, whichever call made
+	// it, Receive, AddHandshake, StartRekey or Tick, and returns the frames
+	// to send to the peer. A frame that was dropped is no reason to skip the
+	// output.
+	handle := func(name string, out record.DriverOutput) [][]byte {
+		switch out.Event {
+		case record.DriverNoEvent:
+		case record.DriverRebuildRequired:
+			// The pair cannot go on; the example stops if it ever happens.
+			panic("the Driver pair must be rebuilt")
+		default:
+			fmt.Printf("+%v %s: %v\n", now.Sub(start), name, out.Event)
+		}
+		return out.Send
+	}
+	// receive is the application's receive path for one endpoint.
 	receive := func(name string, to *record.Driver, frames [][]byte) (send [][]byte) {
 		for _, frame := range frames {
 			out, err := to.Receive(now, frame)
 			if err != nil {
 				panic(err)
 			}
-			if out.Event != record.DriverNoEvent {
-				fmt.Printf("+%v %s: %v\n", now.Sub(start), name, out.Event)
-			}
-			send = append(send, out.Send...)
+			send = append(send, handle(name, out)...)
 		}
 		return send
+	}
+	// exchange carries frames both ways until neither endpoint has any to
+	// send.
+	exchange := func(toBob, toAlice [][]byte) {
+		for len(toBob) > 0 || len(toAlice) > 0 {
+			toAlice, toBob = receive("bob", bob, toBob), receive("alice", alice, toAlice)
+		}
 	}
 
 	aliceNext, bobNext, nextCleanup := pair()
@@ -80,12 +104,14 @@ func ExampleDriver_Tick() {
 	if err != nil {
 		panic(err)
 	}
-	receive("alice", alice, added.Send)
-	if _, err := alice.StartRekey(now, aliceNext); err != nil {
+	exchange(nil, handle("bob", added))
+	started, err := alice.StartRekey(now, aliceNext)
+	if err != nil {
 		panic(err)
 	}
-	// The output held the confirmation. This link loses it.
-	fmt.Printf("confirmation lost; timer set for +%v\n", alice.Wake().Sub(start))
+	// The output holds the confirmation. This link loses it.
+	lost := handle("alice", started)
+	fmt.Printf("%d confirmation lost; timer set for +%v\n", len(lost), alice.Wake().Sub(start))
 
 	// One timer per Driver, set from Wake. The zero time means none is
 	// needed. A real application sets it again after every Receive,
@@ -96,19 +122,17 @@ func ExampleDriver_Tick() {
 		if err != nil {
 			panic(err)
 		}
-		fmt.Printf("+%v tick: %d frame to send again\n", now.Sub(start), len(out.Send))
+		toBob := handle("alice", out)
+		fmt.Printf("+%v tick: %d frame to send again\n", now.Sub(start), len(toBob))
 		// This time the link delivers, both ways, until it is quiet.
-		toBob := out.Send
-		for len(toBob) > 0 {
-			toBob = receive("alice", alice, receive("bob", bob, toBob))
-		}
+		exchange(toBob, nil)
 	}
 	// Bob has a timer of his own: he keeps the first record of the new
 	// epoch for one RekeyTimeout, in case Alice asks for it again.
 	fmt.Printf("alice needs a timer: %v; bob's next tick: +%v\n", !alice.Wake().IsZero(), bob.Wake().Sub(start))
 
 	// Output:
-	// confirmation lost; timer set for +2s
+	// 1 confirmation lost; timer set for +2s
 	// +2s tick: 1 frame to send again
 	// +2s bob: rekey completed
 	// +2s alice: rekey completed

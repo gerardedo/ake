@@ -279,11 +279,15 @@ func Example_linkPair() {
 	if err := pair.Restart(false); err != nil {
 		panic(err)
 	}
-	fmt.Println("bob can seal:", pair.Send(false, []byte("too early")) == nil)
+	// Without a channel his Seal refuses with record.ErrNoChannel, which is
+	// no failure: he keeps the plaintext and sends it once a channel is up.
+	kept := []byte("back again")
+	err = pair.Send(false, kept)
+	fmt.Println("bob has no channel:", errors.Is(err, record.ErrNoChannel))
 	events, _ = advance()
 	fmt.Println("alice:", events[0], "bob:", events[1])
 
-	if err := pair.Send(false, []byte("back again")); err != nil {
+	if err := pair.Send(false, kept); err != nil {
 		panic(err)
 	}
 	report = pair.Advance(time.Second)
@@ -292,7 +296,7 @@ func Example_linkPair() {
 	// Output:
 	// alice: [up] bob: [up]
 	// bob received ["hello bob"]
-	// bob can seal: false
+	// bob has no channel: true
 	// alice: [replaced] bob: [up]
 	// alice received ["back again"]
 }

@@ -23,12 +23,15 @@ import (
 // assign, and crypto/rand.Read follows it. Reading through this copy means a
 // later assignment to crypto/rand.Reader is not followed: a weak or
 // deterministic reader installed there by a test harness or a dependency
-// cannot hand two clusters the same key. The ake package takes only public
-// values that way, its one-time prekey identifiers, and draws its keys from
-// Go's cryptographic module (crypto/mldsa, crypto/ed25519, crypto/ecdh and
-// crypto/mlkem).
-// This package draws its cluster secret and its group keys from this
-// captured reader instead; a deployment draws its keys as ake does.
+// cannot hand two clusters the same key. For its handshakes the ake package
+// takes only public values from its own such copy, its one-time prekey
+// identifiers, and draws its keys from Go's cryptographic module
+// (crypto/mldsa, crypto/ed25519, crypto/ecdh and crypto/mlkem). Its
+// statement service also takes statement-key creation identifiers, which
+// are public, from that copy, and the XMSS seeds of its statement keys from
+// a second capture of the default reader. This package draws its cluster
+// secret and its group keys from this captured reader instead; a deployment
+// draws its handshake keys as ake does.
 var systemRandom io.Reader = rand.Reader
 
 // maxIdleRandomReads is how many reads in a row may return no bytes and no

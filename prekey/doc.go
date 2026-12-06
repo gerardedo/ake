@@ -29,13 +29,15 @@
 // there. What may follow each error is stated on the methods; in short:
 //
 //   - a failed Stage: Stage again or Abort;
-//   - a failed Publish that matches ErrNotPublished, with no other Publish
-//     failure before it: Publish again or Abort;
-//   - any other failed Publish: Publish again until it succeeds; Abort is
-//     refused with ErrInvalidState because the candidate may be public;
+//   - a failed Publish that matches ErrNotPublished, when no Publish before
+//     it reached the backend and failed in another way: Publish again or
+//     Abort;
+//   - a Publish that reached the backend and failed other than with
+//     ErrNotPublished: from then on, Publish again until it succeeds; Abort
+//     is refused with ErrInvalidState because the candidate may be public;
 //   - an Abort that failed in the backend: Abort again until it succeeds;
-//   - an Abort that returned before calling the backend, for a nil context
-//     or for one that had ended: whatever was valid before it;
+//   - a Publish or an Abort that returned before calling the backend, for a
+//     nil context or for one that had ended: whatever was valid before it;
 //   - a failed Commit: Commit again or Abort, which is local and allowed
 //     after every failed Commit.
 //

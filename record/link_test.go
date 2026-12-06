@@ -215,7 +215,7 @@ func requireChannelDestroyed(t *testing.T, what string, ch *Channel) {
 	if _, err := ch.Seal([]byte("x"), nil); !errors.Is(err, ErrClosed) {
 		t.Errorf("%s: Seal = %v, want ErrClosed", what, err)
 	}
-	if ch.sendChain != ([32]byte{}) || ch.recv.chain != ([32]byte{}) || ch.rekeySecret != ([32]byte{}) || ch.binding != ([48]byte{}) {
+	if ch.sendChain != ([32]byte{}) || ch.recv.chain != ([32]byte{}) || ch.rekeySecret != ([32]byte{}) || ch.admitKey != ([32]byte{}) || ch.binding != ([48]byte{}) {
 		t.Errorf("%s still holds a key", what)
 	}
 }

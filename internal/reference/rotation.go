@@ -23,12 +23,18 @@ import (
 //
 // Protocol (leader-driven prepare / ack / commit):
 //
-//  1. PREPARE: the coordinator mints a candidate epoch and sends it, sealed,
-//     to every member. A member stages it as pending (not active) and
-//     replies with a sealed ACK.
+//  1. PREPARE: the coordinator mints a candidate epoch and sends it, sealed
+//     as the first payload of a handshake, to every member, under the
+//     offline-delivery policy the Cluster documentation states. A member
+//     stages it as pending (not active) and replies with a sealed ACK.
 //  2. The coordinator collects ACKs until every member has replied (fast
 //     path) or a deadline elapses. It then decides on a quorum (itself plus
-//     the members that ACKed in time).
+//     the members whose ACKs it opened before it stopped collecting). The
+//     deadline is a timer started once every PREPARE has been dispatched,
+//     and "in time" is approximate: where an ACK and the deadline are both
+//     ready, the coordinator takes either, so an ACK that arrived just
+//     before the deadline can go uncounted and one that arrived just after
+//     it, while the coordinator was opening another, can be counted.
 //  3. COMMIT or ABORT: on a quorum the coordinator tells the ACKed members
 //     to activate the pending epoch; otherwise it tells them to discard it,
 //     and every member keeps its current key.

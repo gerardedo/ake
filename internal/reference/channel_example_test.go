@@ -199,3 +199,50 @@ func Example_recordChannel() {
 	// rekeyed: 1 new epoch
 	// after restart
 }
+
+// Example_recordChannelInband demonstrates in-band rekeys of a record
+// channel pair whose parties' identities are its in-band signers
+// (EstablishInbandRecordChannels). RekeyRecordChannelsInband rekeys it from
+// a signed exchange inside the channel, with no handshake, so Bob's one
+// one-time prekey, spent on the handshake that made the channel, is all
+// the pair needs: a rekey by handshake now finds none. The helper keeps
+// none of the limits on in-band work that a caller of a Channel without a
+// Driver keeps, so it bounds no work and is not to be copied as it is: the
+// two rekeys below run one right after the other.
+// ExampleChannel_inbandRekey in package record keeps the limits, and
+// record.Driver keeps them by itself.
+func Example_recordChannelInband() {
+	alice, bob, closeBoth := newExamplePair(1)
+	defer closeBoth()
+	aliceRecords, bobRecords, aad, err := reference.EstablishInbandRecordChannels(alice, bob, "channel-inband")
+	if err != nil {
+		panic(err)
+	}
+	defer aliceRecords.Zero()
+	defer bobRecords.Zero()
+
+	for range 2 {
+		epoch, err := reference.RekeyRecordChannelsInband(aliceRecords, bobRecords)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println("rekeyed in-band:", epoch)
+	}
+	sealed, err := aliceRecords.Seal([]byte("on the new epoch"), aad)
+	if err != nil {
+		panic(err)
+	}
+	opened, err := bobRecords.Open(sealed, aad)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(opened))
+	_, err = reference.RekeyRecordChannels(alice, bob, aliceRecords, bobRecords, "channel-inband")
+	fmt.Println("a rekey by handshake:", err)
+
+	// Output:
+	// rekeyed in-band: 1
+	// rekeyed in-band: 2
+	// on the new epoch
+	// a rekey by handshake: reference: no one-time prekey available for "bob"
+}

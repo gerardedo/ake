@@ -137,10 +137,14 @@
 // ratchet, post-compromise recovery, identity directory, transparency log,
 // metadata protection, durable store, or group protocol. The record subpackage
 // adds a process-lifetime symmetric ratchet, replay window, and an explicitly
-// coordinated two-input rekey, but no durable replay state or automatic DH
-// ratchet. The construction has ProVerif models, CryptoVerif games and
-// cross-implementation tests, but that is not a substitute for independent
-// cryptographic review.
+// coordinated two-input rekey, but no durable replay state or per-message DH
+// ratchet. Without an in-band signer nothing rekeys by itself; with one, a
+// record Driver or Link runs rekeys from signed X25519 and ML-KEM-1024
+// exchanges on its schedule, and each that completes heals the channel
+// against a party that holds its state, has neither identity key and cannot
+// use either endpoint's signer (SPEC.md section 17 states the limits). The
+// construction has ProVerif models, CryptoVerif games and cross-implementation
+// tests, but that is not a substitute for independent cryptographic review.
 // Compromise of responder prekey state is not repaired until the responder
 // publishes a fresh signed prekey and replaces its entire OTK inventory,
 // including retained grace or reserved keys. Identity-key compromise requires
@@ -224,6 +228,14 @@
 // exist only in memory: a party that restarts has lost them, cannot read
 // what was sealed for it before, and needs a new handshake, which a Link
 // asks for. They are the wrong form for a durable queue.
+//
+// A Driver or a Link that is given an InbandSigner also rekeys its channel
+// by itself while it carries traffic, in an exchange that both identity
+// keys sign. An Identity is such a signer, and through that interface it
+// signs the two messages of that exchange and nothing else. The exchange
+// signs with the composite of ML-DSA-87 and Ed25519 that a handshake uses
+// and, like a handshake, needs a cryptographic module that has ML-DSA
+// ("FIPS 140-3" below).
 //
 // A key shared by more than two parties is the application's. This package
 // has no group key, no broadcast encryption and no membership protocol. It
@@ -368,11 +380,13 @@
 // EnvelopeDigest, InitialMessageDigest, OneTimePreKeyDigest, SessionBinding,
 // StatementKeyID, StatementOperationID, StatementCreationID, StatementDigest
 // and StatementPublicKey, and in package prekey BatchID and in package record
-// ConfirmationTag, ChannelTag and LinkOptionsDigest. SignedPreKeyPair.Private
-// and OneTimePreKeyPair.Private return an X25519PrivateKey and an
-// MLKEMSeed, the types a restore form holds them in, and Session.Binding a
-// SessionBinding, which is a public value. The secrets the API hands out
-// for use at once are bare arrays: the exports of Session.Export,
+// ConfirmationTag, ChannelTag, InbandOffer, InbandAnswer and
+// LinkOptionsDigest. SignedPreKeyPair.Private returns an X25519PrivateKey,
+// the type SignedPreKeyRestoreParams holds it in.
+// OneTimePreKeyPair.Private returns an X25519PrivateKey and an MLKEMSeed,
+// the types OneTimePreKeyRestoreParams holds them in. Session.Binding
+// returns a SessionBinding, which is a public value. The secrets the API
+// hands out for use at once are bare arrays: the exports of Session.Export,
 // Session.ConsumeExport and PendingSession.ExportUnconfirmed.
 // encoding/json and encoding/json/v2 write each such value as its text, a
 // string, also as the key of a map, so each reads what the other wrote, and

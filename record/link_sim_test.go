@@ -971,6 +971,21 @@ func withLock(l *Link, f func()) {
 	f()
 }
 
+// quietly runs f, which changes the Link from inside as a test does that
+// calls its unexported methods, holding the lock of l, and returns the
+// reports f made, events and loss count, which it takes off the Link's
+// queue: no call of the Link gives them out, as the call that f stands in
+// for would have returned them itself.
+func quietly(l *Link, f func()) LinkOutput {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	events, lost := len(l.pending.events), l.pending.lost
+	f()
+	made := LinkOutput{Events: slices.Clone(l.pending.events[events:]), Lost: l.pending.lost - lost}
+	l.pending.events, l.pending.lost = l.pending.events[:events], lost
+	return made
+}
+
 // start boots both ends.
 func (n *linkSim) start() {
 	n.t.Helper()
@@ -1364,7 +1379,11 @@ func (n *linkSim) handle(e *simEnd, out LinkOutput) {
 	}
 	if out.Opened {
 		e.opened++
-		if !e.l.Status().Up && len(out.Events) == 0 {
+		// A Link with a Signer keeps a replaced channel for receiving, also
+		// once the channel that replaced it is gone.
+		retired := false
+		withLock(e.l, func() { retired = e.l.retiredBy(out.OpenedAt.Tag) != nil })
+		if !e.l.Status().Up && len(out.Events) == 0 && !retired {
 			n.fatalf("%s: a record opened with no channel in use", e.name)
 		}
 	}
@@ -2478,7 +2497,7 @@ func (n *linkSim) run(d time.Duration) {
 		// The application of a process that is not running answers when the
 		// process runs again.
 		for _, e := range []*simEnd{n.a, n.b} {
-			if !e.answerAt.IsZero() && e.pausedUntil.After(e.answerAt) {
+			if !e.answerAt.IsZero() && !e.pausedUntil.IsZero() && e.pausedUntil.After(e.answerAt) {
 				e.answerAt = e.pausedUntil
 			}
 		}
@@ -2524,7 +2543,7 @@ func (n *linkSim) run(d time.Duration) {
 // due is when a frame in flight is passed to its end: when it arrives, or
 // when the end's pause is over.
 func due(f *simFrame) time.Time {
-	if f.to.pausedUntil.After(f.at) {
+	if !f.to.pausedUntil.IsZero() && f.to.pausedUntil.After(f.at) {
 		return f.to.pausedUntil
 	}
 	return f.at
@@ -2534,7 +2553,7 @@ func due(f *simFrame) time.Time {
 // is over.
 func wakeOf(e *simEnd) time.Time {
 	wake := e.l.Wake()
-	if !wake.IsZero() && e.pausedUntil.After(wake) {
+	if !wake.IsZero() && !e.pausedUntil.IsZero() && e.pausedUntil.After(wake) {
 		return e.pausedUntil
 	}
 	return wake

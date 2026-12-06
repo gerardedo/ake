@@ -85,6 +85,15 @@ func TestRegistrySizesAndTimersAreTheConstants(t *testing.T) {
 			{"a Link's `ChannelAAD`", `^at most 2\^(\d+) - (\d+) bytes, 2\^(\d+) - (\d+) where lengths are (\d+)-bit$`, []int{32, wideAAD[2], 31, narrowAAD[2], 32}},
 			{"rekey confirmation and reply", `^(\d+) bytes$`, []int{RekeyConfirmationSize}},
 			{"rekey candidates a responder holds", `^at most (\d+)$`, []int{maxRekeyCandidates}},
+			// The in-band rekey: its two messages, their frames, and the
+			// bounds a Driver and a Link put on it.
+			{"the core of an in-band offer or answer", `^(\d+) bytes$`, []int{inbandCoreSize}},
+			{"the signature of an in-band offer or answer", `^(\d+) bytes$`, []int{inbandSignedBodySize - inbandCoreSize}},
+			{"in-band offer, in-band answer", `^(\d+) bytes each: the core, the signature and the (\d+)-byte admission tag$`, []int{InbandOfferSize, InbandOfferSize - inbandSignedBodySize}},
+			{"a Driver in-band frame", `^(\d+) bytes: `, []int{inbandDriverFrameSize}},
+			{"a Link in-band frame", `^(\d+) bytes: the channel tag and the Driver's (\d+)-byte in-band frame$`, []int{inbandLinkFrameSize, inbandDriverFrameSize}},
+			{"rekeys aborted in a row, with an in-band signer", `^(\d+), of either kind`, []int{maxConsecutiveAborts}},
+			{"replaced channels a Link keeps for receiving, with an in-band signer", `^at most (\d+)$`, []int{maxLinkCandidates}},
 			{"replay window", `^default (\d+), at most (\d+)$`, []int{DefaultReplayWindow, MaxReplayWindow}},
 			{"`MaxSkip`", `^default the smaller of the replay window and (\d+)\b`, []int{DefaultReplayWindow}},
 			{"`RekeyGrace`", `^default (\d+), at most (\d+)$`, []int{DefaultRekeyGrace, MaxReplayWindow}},
@@ -237,6 +246,7 @@ func TestRegistryDescribesTheLabelsOfThisPackage(t *testing.T) {
 		rekeyRSLabel:          {"the next rekey secret", "section 11"},
 		rekeySXLabel:          {"a rekey's public HMAC after the shares", "section 11"},
 		rekeyConfirmLabel:     {"a rekey confirmation's tag", "section 11"},
+		channelInstanceLabel:  {"a channel's instance identifier", "section 11"},
 		driverAADLabel:        {"the associated data of a Driver's records", "section 12"},
 		handshakePurposeLabel: {"the 1-byte purpose record", "section 12"},
 		linkSaltedRootLabel:   {"the channel root under the responder's salt", "section 13"},

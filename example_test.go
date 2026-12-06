@@ -18,6 +18,15 @@ import (
 // identifier in dead is unavailable to Lookup and to TakeAndTombstone even
 // when keys holds a record for it, as it does after a restore that brought
 // an older copy of the keys back and kept the tombstones.
+//
+// Its lock is the one authority over the keys and the tombstones: a lookup
+// and a take read both under it, and a take compares the digest and records
+// the tombstone under it too, so two Accepts of one message on two
+// goroutines consume its one-time prekey once. That holds within this
+// process and nowhere else. Receivers that run in several processes, or
+// restart, keep the keys and the tombstones in one durable store that every
+// one of them uses, and the take commits the tombstone there before it
+// returns the pair.
 type exampleStore struct {
 	mu   sync.Mutex
 	keys map[ake.OneTimePreKeyID]*ake.OneTimePreKeyPair
@@ -215,9 +224,12 @@ func Example() {
 	_, recordReplayErr := bobRecords.Open(secondRecord, []byte("example-record-v1"))
 	fmt.Println(string(second), string(first), errors.Is(recordReplayErr, record.ErrReplay))
 
-	// Rekey starts from a fresh authenticated handshake, which consumes
-	// another of Bob's one-time prekeys. The record channel mixes that
-	// handshake's export with a secret carried from the current epoch.
+	// This rekey starts from a fresh authenticated handshake, which
+	// consumes another of Bob's one-time prekeys. The record channel mixes
+	// that handshake's export with a secret carried from the current epoch.
+	// Channels given an in-band signer (record.ChannelOptions.Signer) can
+	// also rekey from a signed exchange inside the channel, which needs
+	// neither a handshake nor a prekey.
 	bobOTK2 := bobOTKs[1].Public()
 	verifiedOTK2, err := bobOTK2.Verify(verifiedBundle)
 	if err != nil {
@@ -235,15 +247,22 @@ func Example() {
 		panic(err)
 	}
 	defer freshPending.Zero()
-	freshNonce, freshCiphertext, err := freshAlice.Seal([]byte("rotate"), []byte("rekey-v1"))
+	// The first record of this handshake states what it is for. Bob reads
+	// the purpose from that record, which the handshake's key
+	// authenticates, and acts on it: a handshake meant for a new channel is
+	// never added to this one as a rekey.
+	freshNonce, freshCiphertext, err := record.SealHandshakePurpose(freshAlice, record.PurposeRekey)
 	if err != nil {
 		panic(err)
 	}
-	freshBob, _, err := freshPending.Open(freshNonce, freshCiphertext, []byte("rekey-v1"))
+	freshBob, purpose, err := record.OpenHandshakePurpose(freshPending, freshNonce, freshCiphertext)
 	if err != nil {
 		panic(err)
 	}
 	defer freshBob.Zero()
+	if purpose != record.PurposeRekey {
+		panic("not a rekey handshake")
+	}
 	confirmNonce, confirmCiphertext, err := freshBob.Seal([]byte("ready"), []byte("rekey-v1"))
 	if err != nil {
 		panic(err)

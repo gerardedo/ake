@@ -234,14 +234,16 @@ receive state still in grace and a staged receive state \\
 $\mathsf{RevealCarried}(c)$ & return the current carried rekey secret $Q_e$
 of $c$ \\
 $\mathsf{RevealStaged}(c)$ & on the initiator, return the staged attempt's
-chains for $e+1$, its carried secret $Q_{e+1}$, both confirmation values and
+chains for $e+1$, its carried secret $Q_{e+1}$, its admission key
+$AK_{e+1}$ (\cref{sec:admit}), both confirmation values and
 the attempt number; on the responder, the same values of its committed
 transition \\
 $\mathsf{RevealCandidate}(c,n)$ & return responder candidate $n$ of $c$:
-its epoch root $R_{e+1}$, both chains and $Q_{e+1}$ \\
+its epoch root $R_{e+1}$, both chains, $Q_{e+1}$ and $AK_{e+1}$ \\
 $\mathsf{RevealRecordState}(c)$ & return the complete secret state of $c$:
 the results of the five oracles above for both directions and every held
-candidate \\
+candidate, and the admission key $AK_e$ of the active epoch, which every
+Channel holds \\
 $\mathsf{RevealLink}(\ell)$ & return, for the attempt of Link $\ell$
 awaiting its answer, its Link-root base and refusal key, every control nonce
 it holds, and $\mathsf{RevealRecordState}$ of every Channel life $\ell$
@@ -746,7 +748,10 @@ hashing (HASH), HKDF-Expand under a hidden key (EXPAND), the record chain
 (CHAIN), the rekey combiner (HMAC-PRF and HASH) and the Link derivations
 (MLINK-ROOT). No other derivation in the modeled stack evaluates HKDF
 with the zero salt on a 160-byte input. Record and Link extractions use
-that same salt on exactly 32 input bytes. The rekey combiner keys HMAC by
+that same salt on exactly 32 input bytes. The in-band rekey input of
+\cref{sec:inband} is the one extraction with another salt, the public transcript
+hash, on exactly 64 input bytes; \cref{def:inband-kdf} gives its model.
+The rekey combiner keys HMAC by
 a derived secret and its messages are 70 or 22 bytes. Signature verification uses the concrete representative. Hybrid EUF, KEM, EXPAND, HASH, AEAD
 and STORE are stated for the experiment in the model of the result that
 invokes them. The HMAC indifferentiability analysis of \cite{drst2012}
@@ -1017,13 +1022,20 @@ covers the following domains: the two fixed raw ASCII core direction
 labels; AAD-framed core exporter tuples; each raw record direction label
 followed by a big-endian epoch; $\operatorname{AAD}(L_R,binding,epoch)$;
 $\operatorname{AAD}(L_C,binding,epoch,attempt,direction)$;
-$\operatorname{AAD}(L_L,salt)$; and, under a uniform $PRK$, the core-KDF
+$\operatorname{AAD}(L_L,salt)$; for every Channel,
+$\operatorname{AAD}(L_{ad},binding,epoch)$ and $\operatorname{AAD}(L_{ci},binding)$
+(\cref{sec:admit}); under a uniform PRK of the in-band extraction in the reading of
+\cref{rem:inband-concrete}, the raw ASCII label $L_{in}$ (\cref{sec:inband}); and,
+under a uniform $PRK$, the core-KDF
 input $Info$ of \cref{sec:construction}, where
 \[
 \begin{aligned}
 L_R&=\mathtt{ake\mbox{-}record\mbox{-}rekey\mbox{-}chain\mbox{-}v1},\\
 L_C&=\mathtt{ake\mbox{-}record\mbox{-}rekey\mbox{-}confirm\mbox{-}v1},\\
-L_L&=\mathtt{ake\mbox{-}record\mbox{-}link\mbox{-}salted\mbox{-}root\mbox{-}v1}.
+L_L&=\mathtt{ake\mbox{-}record\mbox{-}link\mbox{-}salted\mbox{-}root\mbox{-}v1},\\
+L_{ad}&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}admit\mbox{-}v1},\\
+L_{ci}&=\mathtt{ake\mbox{-}record\mbox{-}channel\mbox{-}instance\mbox{-}v1},\\
+L_{in}&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}rekey\mbox{-}input\mbox{-}v1}.
 \end{aligned}
 \]
 The record roots enter cryptographic derivations only through their Extract

@@ -325,6 +325,7 @@ func TestHigherAttemptConfirmationSupersedesCommitment(t *testing.T) {
 
 	superseded := b.pendingRecv
 	supersededSend, supersededSecret, activeSecret := b.pendingSend, b.pendingRekeySecret, b.rekeySecret
+	supersededAdmitKey, activeAdmitKey := b.pendingAdmitKey, b.admitKey
 	nextA, nextB := testSessions(t)
 	next, err := a.StageRekey(nextA)
 	if err != nil {
@@ -341,6 +342,7 @@ func TestHigherAttemptConfirmationSupersedesCommitment(t *testing.T) {
 	}
 	candidate := b.candidates[0]
 	wantSend, wantReceive, wantSecret := candidate.send, candidate.receive, candidate.rekeySecret
+	wantAdmitKey := candidate.admitKey
 	reply, err := b.AcceptRekeyConfirmation(openRekeyValue(t, b, sealRekeyValue(t, a, next)))
 	if err != nil {
 		t.Fatalf("confirmation with a higher attempt number = %v", err)
@@ -354,6 +356,10 @@ func TestHigherAttemptConfirmationSupersedesCommitment(t *testing.T) {
 	if b.pendingSend != wantSend || b.pendingRecv.chain != wantReceive || b.pendingRekeySecret != wantSecret ||
 		b.pendingSend == supersededSend || b.pendingRekeySecret == supersededSecret {
 		t.Fatal("the pending transition is not the named candidate's")
+	}
+	if wantAdmitKey == ([32]byte{}) || b.pendingAdmitKey != wantAdmitKey || b.pendingAdmitKey == supersededAdmitKey ||
+		b.pendingAdmitKey != a.pendingAdmitKey || b.admitKey != activeAdmitKey {
+		t.Fatal("the pending admission key is not the named candidate's")
 	}
 	if *candidate != (rekeyCandidate{}) || len(b.candidates) != 0 {
 		t.Fatal("the committed candidate, with its epoch root, was not erased")

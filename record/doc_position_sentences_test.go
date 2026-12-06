@@ -182,13 +182,13 @@ func TestPackageDocumentationPositionRequestAndWakeSentencesAreWhatTheImplementa
 			[]string{wordsFor(t, fields), jsonTag, jsonDirection, gobTag, gobDirection}},
 		{`Request identifies the request that NeedHandshake carries, and is (zero|the last number) when NeedHandshake is false\.`, []string{without}},
 		{`NewLink returns a Link that holds no channel and is seeking one\. Its Wake is one (\w+) after the zero time`, []string{wake}},
-		{`A Link that has not been ticked yet returns, whatever else it holds, the instant one (\w+) after the zero time`, []string{wake}},
+		{`a Link that has not been ticked yet returns that same instant, one (\w+) after the zero time`, []string{wake}},
 		{`for PurposeRekey, (\w+) while the Link holds no channel`, []string{nameOf(noChannel, known...)}},
 		{`for PurposeRekey on a channel the peer started, SealPurpose returns an error that matches (\w+) and seals nothing`, []string{nameOf(notOurs, known...)}},
 	})
 	checkStatedNumbers(t, "doc.go", foldDocument(t, "doc.go"), []statedNumber{
 		{`the NeedHandshake after it is a new request, with (a new|the same) Request`, []string{after}},
-		{`A Link not ticked yet reports the instant one (\w+) after the zero time`, []string{wake}},
+		{`A Link not ticked yet, with nothing left to report, reports the instant one (\w+) after the zero time`, []string{wake}},
 		{`SealPurpose then refuses the rekey record with an error that matches (\w+) and seals nothing`, []string{nameOf(notOurs, known...)}},
 	})
 }

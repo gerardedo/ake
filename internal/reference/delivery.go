@@ -531,13 +531,19 @@ type deliveryMessage struct {
 // them less carefully stops delivering with the Link up and nothing
 // reporting it.
 //
-// Like a Link it does no I/O, starts no goroutine and reads no clock. The
-// application passes every frame of the record path to Receive in place of
-// Link.Receive, calls Tick in place of Link.Tick whenever the time Wake
-// reports has come, and puts what each output holds in Send on the record
-// path. After a pause in which frames queued up, of its own process or of
-// its reading of the path, it passes all of them to Receive before it calls
-// Tick, which is the Link's rule too (SPEC section 13, rule 15).
+// Like a Link it does no I/O, starts no goroutine and reads no clock. A
+// Link with a signer (record.LinkOptions.Signer) has one exception, which
+// reaches the Delivery's Receive and Tick through the Link's: a call that
+// has an in-band message signed gives the signer a context that ends at
+// most a RekeyTimeout of real time after the Link's Driver made it, when it
+// began the step that signs, inside that call, and whose timer runs on a
+// goroutine of its own. The application passes every frame of the record
+// path to Receive in place of Link.Receive, calls Tick in place of
+// Link.Tick whenever the time Wake reports has come, and puts what each
+// output holds in Send on the record path. After a pause in which frames
+// queued up, of its own process or of its reading of the path, it passes
+// all of them to Receive before it calls Tick, which is the Link's rule too
+// (SPEC section 13, rule 15).
 //
 // The times passed to its calls are the ones passed to the Link, and they
 // must never go backwards, which is the Link's rule too: time.Now() as it
@@ -633,7 +639,9 @@ type deliveryMessage struct {
 //
 // Everything else of the Link stays the application's: it acts on
 // DeliveryOutput.Link, runs the handshakes, and calls Probe, StartRekey or
-// Rebuild on the Link directly. A Delivery uses the Link's exported methods
+// Rebuild on the Link directly. Of the Link's events, those of its in-band
+// rekeys (record.LinkInbandRekeyCompleted, record.LinkInbandRekeyAborted)
+// ask nothing of it. A Delivery uses the Link's exported methods
 // only, and reads Status after every call, so what such a direct call
 // changed is seen at the next call; Wake reports a time that has passed when
 // there is something to see. The Delivery must be the only caller of the
@@ -665,12 +673,18 @@ type deliveryMessage struct {
 // confirmation as a control frame, which is not sealed, CannotInitiate and
 // ResetBackoff seal nothing, and the other records the Link seals of itself
 // on the channel, the opener of a new epoch among them, are sealed within
-// Receive and Tick. A channel or an epoch that comes between the status a
-// call of the Delivery read and a frame it seals or opens is told by the
-// frame's position: a frame sealed on another channel or in another epoch
-// is not sent, the accounting starts over in the numbering the position
-// names, and the same call seals the waiting messages again in that
-// numbering; and a frame that opened on another channel moves no position.
+// Receive and Tick. The offers and answers of the in-band rekeys that a Link
+// with a signer (record.LinkOptions.Signer) runs by itself are sent from
+// Receive and Tick as well, and take no number: they are frames of their
+// own kinds, outside the channel's numbering, as a rekey's confirmation is.
+// The epoch such a rekey brings is a new sending epoch like any other
+// (TestDeliveryAcrossInbandRekeys). A channel or an epoch that comes
+// between the status a call of the Delivery read and a frame it seals or
+// opens is told by the frame's position: a frame sealed on another channel
+// or in another epoch is not sent, the accounting starts over in the
+// numbering the position names, and the same call seals the waiting
+// messages again in that numbering; and a frame that opened on another
+// channel moves no position.
 // Any other change that a call on the Link makes, the Delivery sees at its
 // next call, as above.
 //
@@ -1461,8 +1475,10 @@ func NewDelivery(link *record.Link, opts DeliveryOptions) (*Delivery, error) {
 // the keys, so the caller compares the Identities of the two Links before
 // it calls SetLink, and a Delivery passed a Link toward another key hands
 // that key's holder the messages its peer had not acknowledged, as if the
-// peer had restarted. For a peer that returns with another identity key,
-// make a new Delivery. It returns an error
+// peer had restarted. A closed Link reports zero Identities, so the caller
+// that replaces one compares the new Link with the trusted keys it gave the
+// old one, which it keeps for that. For a peer that returns with another
+// identity key, make a new Delivery. It returns an error
 // wrapping ake.ErrUsage for a nil Link, for a Link after Zero, and for a
 // Link whose MaxSkip or ReplayWindow is not the one the Delivery counts
 // with, which it took from the Link it was made over: the limits of what it
@@ -1543,11 +1559,20 @@ func (d *Delivery) Receive(now time.Time, frame []byte) (DeliveryOutput, error) 
 // calling it at other times is harmless. A Tick that finds the report of a
 // stall more than ResendInterval overdue makes none and puts it off by sixteen
 // ResendIntervals, and a report is put off by no more than StallAfter in
-// all (report). The error is Link.Tick's.
+// all (report). The error is Link.Tick's, and so is the output that comes
+// with it, passed on as the Link returned it with nothing of the Delivery's
+// added: no stall is reported and nothing is sent. A Link returns an empty
+// output with every error but one: the Tick that closes the Link because
+// its request numbers are used up (record.ErrExhausted) returns the events
+// and the loss count the Link had not reported yet, which are then in
+// DeliveryOutput.Link. No later call reports them, so read that output
+// although the call failed.
 func (d *Delivery) Tick(now time.Time) (DeliveryOutput, error) {
-	lo, err := d.link.Tick(now)
+	lo, err := linkTick(d.link, now)
 	if err != nil {
-		return DeliveryOutput{}, err
+		// The Link's last reports, where it returns any with its error, and
+		// nothing of the Delivery's: its Link is closed.
+		return d.output(lo), err
 	}
 	out := d.output(lo)
 	d.sync(now)
@@ -1555,6 +1580,11 @@ func (d *Delivery) Tick(now time.Time) (DeliveryOutput, error) {
 	d.pump(now, &out)
 	return out, nil
 }
+
+// linkTick is Link.Tick. Nothing sets it outside this package's tests, which
+// use it to have a Tick return what a Link returns only after 2^64-1
+// requests.
+var linkTick = func(link *record.Link, now time.Time) (record.LinkOutput, error) { return link.Tick(now) }
 
 // output starts the output of a call that made a Link call. The Link's
 // frames open Send, and the copy of the Link's output that is passed on has

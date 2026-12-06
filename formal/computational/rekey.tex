@@ -3,7 +3,9 @@
 \label{sec:rekey}
 
 Rekey combines a secret carried from the current Channel with a consumed
-export from a fresh authenticated handshake. This part separates the
+export from a fresh authenticated handshake or, for an in-band rekey, with the
+rekey input of an identity-signed exchange on the Channel (\cref{sec:inband}).
+This part separates the
 cryptographic two-input claim from the state machine that decides which
 candidate may become active.
 
@@ -34,7 +36,9 @@ in that order. The construction computes
 The commitments, shares and $P_e$ have 48 bytes. The two final HMACs
 are truncated independently to 32 bytes. Here $H_e$ is the 32-byte export of the fresh Session under the reserved
 label $\mathtt{ake\mbox{-}record\mbox{-}rekey\mbox{-}input\mbox{-}v1}$, taken
-by $\mathsf{ConsumeRekeyInput}$ (\cref{sec:record}). $X_e$ is public. The
+by $\mathsf{ConsumeRekeyInput}$ (\cref{sec:record}); for an in-band rekey it
+is the 32-byte rekey input of \cref{sec:inband}, and the construction above is
+the same. $X_e$ is public. The
 labels $\ell_1,\dots,\ell_4$ are pairwise distinct and of equal length, and
 $\ell_5\neq\ell_6$, so every message is 70 or 22 bytes. Each secret keys only
 its own HMACs, and each share's message carries the commitment of the other
@@ -545,3 +549,623 @@ eventually delivered before timeout or eviction. Loss of more than
 retransmitted unchanged, attempt exhaustion, permanent loss or an application
 that omits retransmission may prevent completion without violating
 \cref{thm:rekey}.
+
+\subsection{In-band rekey}
+\label{sec:inband}
+
+An in-band rekey (SPEC section 11, ``In-band rekey'') takes its rekey input from an exchange of
+two messages on the Channel, an offer and an answer, in place of a fresh Session. From that
+input on it is the rekey of this section: the combiner of \cref{lem:rekey-combiner} with the
+carried secret, the confirmation and reply of \cref{ass:confirmation}, and the transitions of
+$\mathsf{KSTATE}$. This part argues what is particular to it: the rekey input, the origin of the
+two messages, and what a party that holds a Channel's state can and cannot do. A Channel takes
+part only when it was constructed with a signer for its endpoint's identity, and the signer is
+not part of the Channel's secret state.
+
+\paragraph{Exchange.}
+Fix a Channel life whose two directions are on epoch $e$, with binding $B$, instance identifier
+$CID$ and admission key $AK_e$ (\cref{sec:admit}). Write $VK_{ini}$ and $VK_{res}$ for the
+identities of the channel initiator and responder as the founding Session of the Channel holds
+them, and $\mathsf{Sig}(P,\Lambda,M)$ for the composite signature of \cref{sec:construction}
+under identity $P$ and composite label $\Lambda$: both components sign the representative
+\[
+ \mathtt{CompositeAlgorithmSignatures2025}\concat\Lambda\concat\mathtt{0x00}\concat
+ \operatorname{SHA512}(M),
+\]
+and the ML-DSA component takes $\Lambda$ as its context. The initiator has the attempt number
+$N$, a fresh X25519 scalar $x_i$ and a fresh ML-KEM-1024 key pair $(ek_i,dk_i)$; the responder
+draws a fresh scalar $x_r$ and an encapsulation $(ct_r,ss_K)$ to $ek_i$. Then
+\begin{align*}
+ O&=\langle e+1\rangle_{32}\concat\langle N\rangle_{32}\concat\XDH(x_i,9)\concat ek_i,\\
+ A&=\langle e+1\rangle_{32}\concat\langle N\rangle_{32}\concat\XDH(x_r,9)\concat ct_r,\\
+ \sigma_O&=\mathsf{Sig}(VK_{ini},\Lambda_O,\operatorname{AAD}(L_{os},B,CID,O)),\\
+ \sigma_A&=\mathsf{Sig}(VK_{res},\Lambda_A,\operatorname{AAD}(L_{as},B,CID,O,A)),\\
+ ss_X&=\XDH(x_i,\XDH(x_r,9))=\XDH(x_r,\XDH(x_i,9)),\\
+ T&=\operatorname{SHA384}(\operatorname{AAD}(L_{tr},B,CID,\langle e+1\rangle_{32},
+     \langle N\rangle_{32},O,A)),\\
+ H&=W(T,ss_K,ss_X)\\
+  &=\Expand_{\mathrm{SHA384}}(
+     \Extract_{\mathrm{SHA384}}(T,ss_K\concat ss_X),L_{in},32),
+\end{align*}
+with $L_{in}$ of \cref{ass:symmetric} and
+\[
+\begin{aligned}
+ L_{os}&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}offer\mbox{-}sig\mbox{-}v1},\\
+ L_{as}&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}answer\mbox{-}sig\mbox{-}v1},\\
+ L_{tr}&=\mathtt{ake\mbox{-}record\mbox{-}inband\mbox{-}transcript\mbox{-}v1},\\
+ \Lambda_O&=\mathtt{AKE\mbox{-}RECORD\mbox{-}INBAND\mbox{-}OFFER\mbox{-}V1\mbox{-}
+            MLDSA87\mbox{-}Ed25519\mbox{-}SHA512},\\
+ \Lambda_A&=\mathtt{AKE\mbox{-}RECORD\mbox{-}INBAND\mbox{-}ANSWER\mbox{-}V1\mbox{-}
+            MLDSA87\mbox{-}Ed25519\mbox{-}SHA512}.
+\end{aligned}
+\]
+The cores $O$ and $A$ have 1608 bytes each. The offer is $O\concat\sigma_O\concat\tau_O$ and the
+answer $A\concat\sigma_A\concat\tau_A$, with the admission tags of \cref{sec:admit}. The
+answer's signature covers the offer it answers. $T$ covers the two cores and neither the
+randomized signatures nor the tags. $H$ takes the place of $H_e$ in the derivation of this
+section. The labels $\Lambda_O$ and $\Lambda_A$ differ from each other and from every other
+composite label of the suite: the base label of the handshake, prekey and Envelope signatures
+and the two labels of \cref{sec:statement}. The statement keys sign nothing here.
+
+A receiver makes its checks in this order, each before the work that follows it: the length;
+its role and state; the admission tag; the epoch and the attempt number; for an offer, whether
+it is an exact repeat of the offer its in-band candidate answered, which gets the same answer
+again; a limit that the caller keeps on signatures that fail verification; the signature,
+against the peer identity of the founding Session in the role it had there and never against a
+key the message carries; the X25519 public value, which must be canonical and not of small
+order; the ML-KEM and X25519 operations; and only then the change of state. The initiator
+verifies the answer's signature over the offer core it holds before it decapsulates.
+
+\begin{definition}[In-band state premise $\mathsf{KSTATE}^{ib}$]\label{def:kstate-ib}
+A Channel with a signer satisfies $\mathsf{KSTATE}$, with the rekey input of this exchange read
+for the consumed Session of its item (ii), and in addition:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item only the channel initiator offers, it has one attempt of either kind at a time, and the
+  attempt number in $O$ is taken from the one monotone counter of $\mathsf{KSTATE}$ (i);
+\item a check that fails changes no key material of the Channel: no candidate, no staged
+  transition and no signed answer is derived or installed before the signature of the message
+  it derives from has verified. A responder reserves its one answer in progress before that
+  verification. The reservation holds the attempt and the offer frame and, until the next
+  epoch is derived, no key: the scalar $x_r$, the two shared secrets, the encapsulation
+  randomness and $H$ are working values of the answering call and are never in the
+  reservation. When the call derives the next epoch, after the offer's signature has verified
+  and before the answer is signed and installed, the reservation receives the derived
+  material: the next epoch's root, chains, carried secret and admission key. While the
+  reservation stands, another offer that reaches it is refused for the
+  moment, also when the reserved offer then fails its verification; an exact repeat of the
+  offer that the installed in-band candidate answered is served its cached answer before the
+  reservation is looked at;
+\item a life signs only cores it built itself, with its own $B$ and $CID$: an offer in the
+  initiator role and an answer in the responder role, the answer over the verified offer core;
+\item the responder holds at most one in-band candidate and the derived material of one more
+  while an answer is being made, beside the at most four handshake candidates that
+  $\mathsf{KSTATE}$ counts; a confirmation names the in-band candidate only at the attempt
+  number of its offer, and items (iii)--(vii) of $\mathsf{KSTATE}$ apply to it as to a
+  handshake candidate;
+\item the initiator releases $x_i$ and $dk_i$ when the decapsulation and the X25519 operation
+  are done or the offer is withdrawn, the responder clears $x_r$, $ss_K$ and $ss_X$ before its
+  answer is signed, and each endpoint clears $H$ when the next epoch is derived;
+\item an offer is completed at most once: the initiator decapsulates and derives from at
+  most one answer per offer, and an answer slot derives from the one offer core it answers;
+  and
+\item the Channel's secret state holds no signing key.
+\end{enumerate}
+\end{definition}
+
+Like $\mathsf{KSTATE}$, the premise is an inductive statement about the methods of SPEC section 11.
+The implementation's tests of the in-band calls are evidence for it on the executions they run. One
+ProVerif model contains the exchange in its ideal symbolic setting, and its processes have some
+parts of this premise by their shape. Its honest roles sign only cores they built, under their own
+binding and instance identifier, which is the first clause of item (iii). The last clause, an answer
+signed over an offer core that was verified, holds for the roles that the attacker feeds and for no
+other: the one honest exchange that the model runs in a single step builds both cores itself, signs
+both and verifies nothing. The state the model gives the attacker holds no signing key, which is
+item (vii). Each answer derives from the one offer core it answers, which is the second clause of
+item (vi); the first is absent, since one offer may complete on several answers. The roles that the
+attacker feeds verify a signature before they derive, as item (ii) asks. The single-step exchange
+derives as they do, from the transcript, which holds the binding, the instance identifier, the
+epoch, the attempt number and the two cores, and from the two shared secrets, and from no signature.
+The responder takes a confirmation for an answer only at the attempt number of its offer. The model
+has no single attempt, no order of attempts, no bound on candidates and no erasure, and it does not
+establish the premise. The CryptoVerif games that concern it check the rekey input, the admission
+key and the origin of the two messages. None of them contains the state of a Channel or establishes
+this premise; the two on the rekey input impose its item (vi) by their oracle structure.
+
+\paragraph{Oracles and families.}
+The experiment of \cref{sec:experiment} is extended by the three honest in-band calls of a
+Channel life and by the following oracles. $\mathsf{RevealActive}(c)$ returns the active state
+of $c$: the results of $\mathsf{RevealChain}$ for both directions and of
+$\mathsf{RevealCarried}$, the keys in the skipped-key and look-ahead caches of the active
+receive state and of a detached old receive state still in grace, and $AK_e$. It returns no
+pending value. In particular it does not return the caches of a staged receive state, which
+$\mathsf{RevealSkipped}$ does: those hold keys of the next epoch, and their return is a reveal
+of a pending value. $\mathsf{RevealOffer}(c)$
+returns $x_i$ and $dk_i$, with every retained regeneration seed, of the outstanding offer of $c$
+while they are held. $\mathsf{RevealCandidate}$ and $\mathsf{RevealStaged}$ on an in-band
+candidate or staged transition return what \cref{sec:experiment} lists, and
+$\mathsf{RevealCandidate}$ on an answer that is being made returns what the answering call
+then holds: before the next epoch is derived, its working values $x_r$, $ss_K$, $ss_X$, the
+encapsulation randomness and $H$, which the model grants although they are not in the
+reservation; after it, while the answer is being signed, the reservation's material, the next
+epoch's root, chains, carried secret and admission key. The initiator computes $ss_K$, $ss_X$ and
+$H$ within one step of its completing call and clears them there, and no oracle returns them.
+$\mathsf{SignInband}(P,\cdot)$ has the signer of identity $P$ sign an offer or an answer input
+for a binding, an identifier and cores of the adversary's choice; it models use of the
+purpose-bound signer without its key, and signs no other format. $\mathsf{RevealSign}$ and
+$\mathsf{RevealIK}$ are those of \cref{sec:experiment}. $\mathsf{RevealRecordState}(c)$ returns
+the active state and every pending value of $c$, and no signing key. A \emph{pending value} of
+a transition is a value of an outstanding offer, of an answer being made, of a candidate, of a
+staged or committed transition or of a staged receive state, whichever oracle returns it.
+
+An \emph{offer slot} $i$ is one in-band offer call of an honest Channel life, with the values $x_i$,
+$(ek_i,dk_i)$ and the core $O_i$ it draws and builds. An \emph{answer slot} $j$ is one in-band
+answer call of an honest Channel life that reaches the encapsulation. A call that ends after the
+encapsulation and before it has completed the step that derives the next epoch, in which it
+evaluates $W$ first, is still an answer slot, which only makes the counts below larger. A slot that
+ends before it has drawn its X25519 value builds no core $A_j$, and one that ends before that step
+evaluates no oracle point and holds no rekey input. What is said below of a family's point concerns
+only a slot that built its core, and what is said of slot $j$ holding or consuming $H_s$ concerns
+only a slot that completed the step. The \emph{context} of a slot is the binding and the instance
+identifier $(B,CID)$ of its life, which its derivation hashes into the salt. An \emph{exchange
+family} $s=(i,j)$ is an offer slot and an answer slot with one context whose answered core equals
+$O_i$. Its \emph{oracle point} is $(T_s,ss_K\concat ss_X)$ with $T_s$ the transcript hash of
+$(B,CID,O_i,A_j)$ in that context, and its rekey input is $H_s=W(T_s,ss_K,ss_X)$. A family is thus a
+matter of the context and the two cores, and of nothing else. It is not a matter of the frames:
+$T_s$ and the two secrets do not depend on a signature or a tag, so a completion of slot $i$ on any
+answer whose core is $A_j$, under whichever valid signature, is the family's own derivation at the
+family's oracle point. And it is not a matter of the cores alone: a holder of the identity keys can
+have the core $O_i$ answered by a slot of a life with another context, or have a slot of another
+life complete on the core $A_j$. Such a slot hashes its own context, evaluates another oracle point
+and forms no family with $i$ or with $j$; it is one of the other honest slots of the experiment. The
+family is \emph{fresh on route $I_K$} while no oracle has returned $dk_i$, a seed of it, the
+encapsulation randomness of slot $j$, $ss_K$ or $H_s$, and \emph{fresh on route $I_X$} while none
+has returned $x_i$, $x_r$, $ss_X$ or $H_s$. It is \emph{fresh} while it is fresh on both. Slots are
+named by index before execution, as the families of \cref{sec:record} are. A reduction selects both
+indices, because it embeds in the offer slot before any answer exists. Let $c^o_k$ and $c^a_k$ cap
+the offer slots and the answer slots, at transition $k$, of every life whose context is that of the
+target Channel. Both slots of a family have that context, so the transition has at most $c^o_kc^a_k$
+exchange families, wherever an accepted core originated. Where \cref{lem:admit-sep} (iv) applies to
+the lives of that binding, in the no-rollback experiment and outside
+$\varepsilon_{\mathrm{cid}}(m)$, the lives with that context that can contribute a slot are the
+Channel's two lives. Other lives can share the root and the identifier without contributing one: of
+a Link initiator's receive trials of one base and salt, the one that opens the answer becomes the
+initiator's life, and the trials it discards are such lives and start no in-band rekey. A claim that
+counts only the slots of the two lives pays $\varepsilon_{\mathrm{cid}}(m)$ and needs the hypotheses
+of that item; otherwise the caps count the slots of every life with the context.
+
+\begin{definition}[Model of the in-band derivation]\label{def:inband-kdf}
+In the results of this section $W$ is a public random oracle
+$\RO_{ib}:\{0,1\}^{384}\times\{0,1\}^{512}\to\{0,1\}^{256}$ on the salt and the 64-byte input,
+which the honest endpoints and the adversary evaluate; $q_W$ caps the adversary's queries and
+$n_W$ the honest evaluations. It is separate from $\RO$ of \cref{def:rom}, whose extraction
+input has 160 bytes, and every other use of SHA-384, HMAC-SHA384 and HKDF stays concrete. This
+is the idealization of \cref{def:rom} applied to a second derivation, with the same caveat on
+HMAC indifferentiability. Both routes of \cref{lem:inband-input} are stated in this one model,
+so that a sum over routes and families is a sum of bounds from one experiment: the experiment
+of \cref{thm:end-to-end} in the model of \cref{def:rom} with this second oracle.
+\Cref{rem:inband-concrete} gives a reading of the ML-KEM route without the oracle; it is a
+separate statement and enters no such sum.
+\end{definition}
+
+\begin{lemma}[In-band rekey input]\label{lem:inband-input}
+In the model of \cref{def:inband-kdf}, select before execution an exchange family $s=(i,j)$ and
+one route $\rho\in\{I_K,I_X\}$, and let $s$ be fresh on $\rho$ through the terminal event. Then
+$H_s$, the value of the oracle at the family's point, as slot $j$ holds it and as slot $i$ holds
+it when it completes on an answer whose core is $A_j$, can be replaced by one independent
+uniform 32-byte value, with every descendant programmed consistently, at loss
+$\varepsilon_{\mathrm{ib}}(s,\rho)$, where
+\begin{align*}
+ \varepsilon_{\mathrm{ib}}(s,I_K)&\leq\varepsilon_{\mathrm{kem}}+\delta_1
+   +\varepsilon_{\mathrm{ctrep}}(n_a)+\varepsilon_{\mathrm{hash}}+(q_W+n_W)2^{-256},\\
+ \varepsilon_{\mathrm{ib}}(s,I_X)&\leq\delta_1+\varepsilon_{\mathrm{hash}}
+   +\varepsilon_{\mathrm{sdh}}(t',2(q_W+n_W)),\\
+ \varepsilon_{\mathrm{ctrep}}(n_a)&\leq\varepsilon_{\mathrm{kem}}+(n_a+1)\delta_1+2^{-256}.
+\end{align*}
+Here $n_a$ is a cap, set before execution, on the other honest encapsulations under $ek_i$,
+and $\varepsilon_{\mathrm{ctrep}}(n_a)$ is the probability that one of $n_a$ independent honest
+encapsulations under an honest key outputs the ciphertext of one further such encapsulation.
+The third line bounds it from \cref{ass:kem} alone, and the proof gives the reduction.
+$\varepsilon_{\mathrm{hash}}$ is for a SHA-384 collision between two distinct transcript inputs
+of the experiment.
+The replacement is joint with at most one \emph{auxiliary derivation}: a completion of slot $i$
+on an answer whose core is not $A_j$ and which shares the route's hidden secret with $s$, the
+ciphertext of slot $j$ on $I_K$ or the X25519 value of slot $j$ on $I_X$. Outside the
+transcript collision its salt is not $T_s$, so it is another oracle point. In the same hop its
+output becomes a second independent uniform value, which the reduction samples and holds, so
+that every descendant of the auxiliary derivation stays computable by the continuation. No
+other value is replaced. The $I_K$ bound is for an adversary that is given $x_i$ and $x_r$ when
+they are drawn, and the $I_X$ bound for one that is given $dk_i$, its seeds and the
+encapsulation randomness of slot $j$. $\varepsilon_{\mathrm{kem}}$ and $\delta_1$ are those of
+\cref{ass:kem} and $\varepsilon_{\mathrm{sdh}}$ that of \cref{ass:sdh}; $t'$ is the adversary's
+running time plus the time to run the complete experiment for it, the oracle table and its
+tests included. Neither bound uses a premise on signatures or admission tags, and of the
+Channel's state both use one: that an offer is completed at most once, $\mathsf{KSTATE}^{ib}$
+(vi). The adversary may hold both identity keys and the complete state of every Channel
+outside the values of $s$. Adaptive selection from a finite predeclared set of families and
+routes sums the complete values, all in this model.
+\end{lemma}
+
+\begin{proof}
+In both routes, first let slot $i$ use the secret that slot $j$ encapsulated when it
+decapsulates the ciphertext of slot $j$; the two differ with probability at most $\delta_1$.
+
+\emph{Route $I_K$.} The reduction to \cref{ass:kem} takes $ek_i$ as the key of its selected
+user, asks for the challenge $(ct^*,K_b)$ when the key exists and reserves $ct^*$ for slot $j$.
+It draws every X25519 scalar itself and gives $x_i$ and $x_r$ out, and it evaluates $\RO_{ib}$
+by lazy sampling, in one table for the adversary's queries and the honest evaluations. Every
+other answer slot under $ek_i$, in whichever context, encapsulates with coins the reduction
+draws and uses its own encapsulated secret. Pad those slots to $n_a$ independent
+encapsulations under $ek_i$ whose coins are drawn before execution, and stop the game when
+one of the padded ciphertexts equals $ct^*$. The slots that a schedule uses are among the
+padded ones in either branch of the KEM game, so the probability $p$ of the padded event is an
+upper bound on the stop in both, whatever the adversary schedules after what it has seen.
+To bound $p$, let a distinguisher for \cref{ass:kem} take $ek_i$ and the challenge
+$(ct^*,K_b)$, make the $n_a$ encapsulations itself in a set order and, if any of them has the
+ciphertext $ct^*$, take the first such and output 1 exactly when the encapsulated secret of
+that one equals $K_b$: one comparison, however many match. With the real key it
+outputs 1 on the padded event unless one of the $n_a+1$ encapsulations disagrees with the
+decapsulation of its ciphertext, since two that agree with the decapsulation of one ciphertext
+agree with each other: probability at least $p-(n_a+1)\delta_1$. With a random key it outputs
+1 with probability at most $2^{-256}$. Hence
+$p\leq\varepsilon_{\mathrm{kem}}+(n_a+1)\delta_1+2^{-256}$, the bound on
+$\varepsilon_{\mathrm{ctrep}}(n_a)$. Outside the stop
+no honest slot other than $j$ that encapsulated under $ek_i$ made an answer that carries
+$ct^*$; an encapsulation under another key is outside the padded population and is of no
+concern here, since slot $i$ decapsulates only under its own key. So the case in which slot
+$i$ completes on such an answer and the two would hold different secrets does not arise. Stop
+the game also at a SHA-384 collision between two distinct transcript inputs, at cost
+$\varepsilon_{\mathrm{hash}}$; outside it an answer core other than $A_j$ has a salt other
+than $T_s$. Slot
+$j$ uses $K_b$, and so does slot $i$ when the answer it completes on carries $ct^*$, whatever
+X25519 value stands beside it and whoever signed it. A different ciphertext that slot $i$ is
+given, whoever made it, goes to the decapsulation oracle, which is why the premise is IND-CCA.
+With $K_b$ random, the first 32 bytes $k^*$ of the oracle input of slot $j$ are uniform and
+independent of every public value, $ct^*$ and $T_s$ included, and of every other secret in the
+experiment. The evaluations that the honest slots make with $k^*$ are those of slot $j$ at
+the family's point $(T_s,k^*\concat ss_X)$, of slot $i$ at the same point when it completes on
+an answer whose core is $A_j$, under whichever signature, since the two slots have one
+context, and of slot $i$ at one other point when it completes on an answer that carries $ct^*$
+in another core: the family's point and at most one auxiliary point, since an offer is
+completed once ($\mathsf{KSTATE}^{ib}$ (vi)). A slot of a life with another context that is
+given the core $A_j$ decapsulates $ct^*$ under its own key, which the reduction holds, and
+does not use $k^*$. Replace the oracle's values at the two points by independent uniform
+values that only those slots use. The two games are identical unless some other entry of the
+table has an input whose
+first 32 bytes are $k^*$: a query of the adversary, or an honest evaluation under another
+secret that happens to equal $k^*$, such as another answer slot's own encapsulated secret.
+Until such an entry exists the view is independent of $k^*$, and none of the at most $q_W+n_W$
+other entries was made with knowledge of it, so each has that prefix with probability
+$2^{-256}$.
+
+\emph{Route $I_X$.} The reduction to \cref{ass:sdh} publishes $\XDH(k_0,9)$ as the public value
+of slot $i$ and $\XDH(k_1,9)$ as that of slot $j$, generates every ML-KEM key and encapsulation
+itself and gives those secrets out. It draws every other X25519 scalar of the experiment, so
+a slot other than $i$ and $j$ computes its secret with whatever public value it is given, the
+two embedded values included: an answer that carries $\XDH(k_1,9)$ under another honest offer,
+which a holder of the responder's identity key can sign, is completed with that offer's own
+scalar. Stop the game at a SHA-384 collision between two distinct transcript inputs, at cost
+$\varepsilon_{\mathrm{hash}}$; outside it, distinct answer cores for one offer have distinct
+salts. The reduction keeps one table for $\RO_{ib}$ that serves the
+adversary's queries and the honest evaluations alike, in whatever order they come. An
+\emph{explicit} entry holds a complete input $(T,k\concat w)$ and its output; every query of
+the adversary and every honest evaluation whose X25519 secret the reduction computes makes or
+reads one. An \emph{implicit} entry holds $(T,k,U)$ and an output and stands for the input
+$(T,k\concat\XDH(k_0,U))$, which the reduction cannot write down. Slot $j$ uses $k_1$ only with
+the public value of $O_i$, and slot $i$ uses $k_0$ once, with the X25519 value $U$ of the answer
+it completes on, which has passed the public-value check, so that $O_{k_0}(U,\cdot)$ is defined
+on it. If the reduction drew the scalar of $U$, as for another honest answer slot, it computes
+the secret and the evaluation is explicit. Otherwise the evaluation is implicit, and so is the
+family's own, with $U=\XDH(k_1,9)$. When an implicit entry is created, the reduction first
+tests every explicit entry with the same $(T,k)$ by $O_{k_0}(U,w)$ and, on a match, takes that
+entry's output; with no match it samples a new output. When an explicit entry is created, it
+first tests the implicit entries with the same $(T,k)$ in the same way and, on a match, takes
+that output. An implicit entry with the same $(T,k,U)$ as an earlier one reads it: that is
+the family's own point, which slot $j$ and slot $i$ on a core $A_j$ both evaluate in their one
+context. Two implicit
+entries with different $U$ could stand for one input only if their salts were equal, and
+their salts are hashes of transcript inputs that differ in the answer core, so outside the
+collision event they stand for different inputs and nothing is compared between them. So
+every input has one output, whichever party evaluated it first, and the table is a lazily
+sampled random function. A match of an explicit entry with any implicit entry whose $U$ is
+$\XDH(k_1,9)$ gives $w=\XDH(k_0,\XDH(k_1,9))$ and wins the game of \cref{ass:sdh}; these are
+the family's entry and the auxiliary derivation, which carries the X25519 value of slot $j$
+beside another ciphertext. At most two implicit entries exist, since an offer is completed
+once ($\mathsf{KSTATE}^{ib}$ (vi)) and slot $j$ answers one core, and each is tested at most
+once against each of the at most $q_W+n_W$ explicit entries,
+which gives the oracle count. Replace the outputs of the family's entry and of the auxiliary
+one by independent uniform values that only the honest slots use: the games are identical
+until an explicit entry matches one of the two, which is the winning event.
+
+In either route $H_s$ is from then on a uniform hidden key that is used only as the fresh
+input of the combiner, and the auxiliary value is a key the reduction holds.
+\end{proof}
+
+\begin{assumption}[In-band inner extraction]\label{ass:inband-extract}
+Use $h$, $t$, $IV$ and $p_o$ of \cref{ass:dprf}. The salt $T$ is a SHA-384 output and always
+has 48 bytes, so HMAC pads it to one block and never hashes it. Let
+$c_i(T)=h(IV,(T\concat0^{640})\oplus\mathtt{0x36}^{128})$ and
+$c_o(T)=h(IV,(T\concat0^{640})\oplus\mathtt{0x5c}^{128})$ be the HMAC pad states under $T$.
+For 32-byte $k$ and $z$,
+\begin{align*}
+ J(T,k,z)&=t\bigl(h(c_i(T),k\concat z\concat\mathtt{0x80}\concat0^{376}
+     \concat\langle1536\rangle_{128})\bigr),\\
+ \Extract_{\mathrm{SHA384}}(T,k\concat z)&=t\bigl(h(c_o(T),J(T,k,z)\concat p_o)\bigr).
+\end{align*}
+The challenger samples a bit $b$ and independent uniform 32-byte keys $k_1,\dots,k_u$. The
+adversary adaptively submits queries $(n,T,z)$ with any 48-byte $T$ and 32-byte $z$ of its
+choice and receives $J(T,k_n,z)$ when $b=1$ and $\rho_n(T,z)$ when $b=0$, for independent
+uniform functions $\rho_n$ to 384-bit strings. It never receives a key and evaluates $h$ itself
+without restriction. $\varepsilon_{\mathrm{ibx}}(u,q)$ bounds its advantage with at most $q$
+distinct queries per key.
+\end{assumption}
+
+\begin{remark}[The ML-KEM route without the in-band oracle]\label{rem:inband-concrete}
+Take the experiment with the concrete $W$ and fix the route $I_K$ and the family before execution.
+The steps come in this order. First the reduction to \cref{ass:kem} above, unchanged, with its stops
+at a repeated ciphertext and at a transcript collision; after it the key $k^*$ is uniform and
+hidden, and the honest slots use the challenge secret at no more than two distinct designated points
+$(T,z)$: the family's, which every completion of slot $i$ on a core $A_j$ shares, and the auxiliary
+one. Another offer slot of that context that is given the core $A_j$ hashes its own offer core and
+uses its own secrets. No statistical argument about $k^*$ is made at this stage, where the outputs
+of the concrete $W$ under $k^*$ already have observable descendants. Second, the reduction to
+\cref{ass:inband-extract}: it sends those designated evaluations to its challenge oracle and
+computes every other derivation of the experiment itself, under that derivation's own known secret.
+In the real branch of that game the oracle is the function under $k^*$, so a derivation whose secret
+happens to equal $k^*$ agrees with it and no coincidence term is needed. In the ideal branch, with
+one key and two queries, the two inner digests are independent uniform 384-bit strings. Each is then
+the key of one outer step $V\mapsto t(h(c_o(T),V\concat p_o))$ at a chaining state that was
+determined before the digest was sampled. That step is the padded swapped-compression map of
+\cite{backendal2023} with $a=\ell=384$, the map of DPRF-2, queried once at $c_o(T)$ in place of the
+zero-salt state $c_o$; the published game lets the adversary choose the chaining input. Write
+$\varepsilon_{\mathrm{dprf},2}^{T}(t',m)$ for its advantage with $m$ users and one such query each,
+and $\varepsilon_{\mathrm{expand,ib}}$ for the expansion advantage of \cref{ass:symmetric} at the
+one label $L_{in}$ under at most two uniform PRKs, which completes the route:
+\begin{align*}
+ \varepsilon_{\mathrm{ib}}^{C}(s,I_K)\leq{}&\varepsilon_{\mathrm{kem}}+\delta_1
+   +\varepsilon_{\mathrm{ctrep}}(n_a)+\varepsilon_{\mathrm{hash}}\\
+  &+\varepsilon_{\mathrm{ibx}}(1,2)+\varepsilon_{\mathrm{dprf},2}^{T}(t',2)
+   +\varepsilon_{\mathrm{expand,ib}}.
+\end{align*}
+Only the inner step is a premise without a published counterpart. It has the form of the inner steps
+of \cref{ass:dprf} and of \cref{ass:root-inner}, a SHA-384 compression keyed through part of its
+message block at a public chaining state, and differs from both: the chaining state is determined by
+a salt of the adversary's choice, the hidden key fills the first 256 bits of the block and the next
+256 are chosen, and the length field encodes 1536 bits. Neither earlier premise implies it, this
+note gives no ideal-cipher diagnostic for its layout, and it is stated for a classical adversary
+only. This reading is a statement about a different experiment from that of \cref{lem:inband-input}.
+It stands beside that lemma as a single-route alternative for the ML-KEM route, no result of this
+note depends on it, and its bound is never added to a bound of the X25519 route.
+\end{remark}
+
+The honest X25519 values of the exchange are drawn as the handshake's are, so the sampler term
+$\delta_X$ of \cref{sec:assumptions} counts them in $n_X$. Equal rekey inputs at two endpoints
+do not by themselves prove equal transcripts; agreement on a transition is the confirmation's
+(\cref{lem:rekey-confirm}).
+
+\begin{lemma}[In-band content origin]\label{lem:inband-origin}
+Let a Channel life with binding $B$ and identifier $CID$ verify in-band messages against the
+peer identity $VK_P$, and let a signing component of $VK_P$ survive in the sense of
+\cref{ass:hybrid-euf}, unrevealed when the message is accepted. Outside
+$B_{\mathrm{ibo}}=\varepsilon_{\mathrm{hyb}}+\varepsilon_{\mathrm{hash}}$:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item if a responder life accepts the signature of an offer with core $O$, the signing log of
+  $VK_P$ holds an earlier signature under $\Lambda_O$ on
+  $\operatorname{AAD}(L_{os},B,CID,O)$; and
+\item if an initiator life accepts the signature of an answer with core $A$ against its
+  retained offer core $O$, the signing log of $VK_P$ holds an earlier signature under
+  $\Lambda_A$ on $\operatorname{AAD}(L_{as},B,CID,O,A)$.
+\end{enumerate}
+The signing log of an identity holds every signature computed with its keys, by an honest endpoint
+or through $\mathsf{SignInband}$. The lemma states that the entry exists for these exact bytes of
+signed input. It does not say that the signature accepted is the one in the log: as
+\cref{lem:hybrid-euf} allows, it may be another valid signature on that input. It does not say which
+party caused the entry, and it makes no claim about a party that holds or can use the signer. A
+signature under any other label, the base label of the handshake included, is not such an entry.
+\end{lemma}
+
+\begin{proof}
+This is the reduction of \cref{lem:hybrid-euf} with two more kinds of signed content. The
+reduction embeds the surviving component's verification key and answers every signature of
+that identity, under whichever label, through its signing oracle on the prescribed
+representative. A composite label has no zero byte and is followed by one, so a representative
+determines its label and the SHA-512 value of its signed input. $\operatorname{AAD}$ frames each
+field with its length, and the first field of an offer input, of an answer input and of every
+other signed input of the suite is a distinct label. Outside a SHA-512 collision, an accepted
+in-band message whose input is absent from the log under its label therefore has a
+representative that was never signed for that key, and its verified component is a forgery.
+The ML-DSA context, which equals the label, separates the two domains a second time for that
+component; the argument does not need it.
+\end{proof}
+
+Call an identity $P$ \emph{signer-clean} for an accepted in-band message when a signing
+component of $P$ survives at that acceptance and no $\mathsf{SignInband}(P,\cdot)$ query was
+made for the message's input before it.
+
+\begin{theorem}[In-band rekey]\label{thm:inband}
+Under \cref{lem:inband-input,lem:inband-origin,lem:admit-sep,lem:rekey-combiner},
+$\mathsf{KSTATE}^{ib}$ and the premises of \cref{thm:channel,thm:rekey}:
+\begin{enumerate}[label=(\roman*),leftmargin=*]
+\item \emph{Rekey input.} \Cref{thm:channel,lem:rekey-root,lem:rekey-confirm,thm:rekey} hold
+  with a transition anchor or fresh-input source $s$ that is an exchange family, read as
+  follows. $\mathcal F_k(t)$ also contains the exchange families that may be consumed at
+  transition $k$. The cap $c_k$ on the queries under one carried key also counts the answer
+  slots and the completions of the transition. The number of exchange families is not bounded
+  by $c_k$: with both slots in the context of the target Channel it is at most $c^o_kc^a_k$,
+  which is why \cref{sec:record} bounds $|\mathcal F_k(t)|$ by $f_k=c_k+c^o_kc^a_k$ and the
+  size of $\mathcal A(t)$ by $|\mathcal F_{init}(t)|+\sum_{k<e}f_k$, the initial anchors and
+  the transition anchors.
+  $\varepsilon_{\mathrm{root}}(s)$
+  is $\varepsilon_{\mathrm{ib}}(s,\rho)$ for a predeclared route $\rho$, and the anchor is
+  eligible only while $s$ is fresh on $\rho$. The hop that replaces $H_s$ also replaces the
+  input of the auxiliary derivation of \cref{lem:inband-input}, if there is one; the reduction
+  holds that input and treats the auxiliary class as it treats a class with a concrete input.
+  Every other term is unchanged. In particular \cref{lem:rekey-combiner} is used as stated:
+  $H_s$ is one hidden key of its fresh-input game with at most two queries, one per endpoint,
+  so
+  \[
+   B_{\mathrm{epoch}}(e,t,(k,s))=\varepsilon_{\mathrm{ib}}(s,\rho)
+    +\varepsilon_{\mathrm{rext}}^{\mathrm{fresh}}(k)+\varepsilon_{\mathrm{hash}}
+    +\sum_{k<j<e}\varepsilon_{\mathrm{rext}}^{\mathrm{old}}(j).
+  \]
+  In the model of \cref{def:inband-kdf}, the next epoch of an in-band rekey therefore has a
+  hidden input on any of three routes: the carried secret under an eligible earlier anchor; a
+  family fresh on $I_K$, with ML-KEM-1024 IND-CCA; or a family fresh on $I_X$, with SDH-X25519.
+  A sum over anchors, families and routes is taken in that one model.
+\item \emph{Origin.} An offer that a responder life accepts and an answer that an initiator
+  life accepts have the signing-log entries of \cref{lem:inband-origin}, outside
+  $B_{\mathrm{ibo}}$ for each selected acceptance. If the peer identity is also signer-clean for
+  the message, the entry was made by an in-band call of an honest Channel life of that identity
+  with the same $B$ and $CID$, by $\mathsf{KSTATE}^{ib}$ (iii): the candidate that the responder
+  derives and the transition that the initiator stages then belong to an exchange family,
+  whose two slots have the one context that the signed inputs carry.
+  Where \cref{lem:admit-sep} (iv) applies to the $m$ lives of that binding, outside
+  $\varepsilon_{\mathrm{cid}}(m)$ the signing life is the partner life of the accepting one or a
+  life made from the same root.
+\item \emph{A holder of active state.} Let the adversary call $\mathsf{RevealActive}$ on either
+  or both lives of a Channel, on each life before either of its directions enters epoch $e+1$.
+  Suppose that the adversary has no use
+  of either endpoint's signer and neither identity key, so that at transition $e$ both
+  identities are signer-clean for every in-band message the two lives accept; that no oracle
+  returns a pending value of the transition at either life, the caches of a staged receive
+  state included; that no oracle returns a value of an offer slot or of an answer slot whose
+  core an in-band message accepted by either life at this transition carries, at whichever life
+  that slot lies, nor a copy that determines such a value; and that every handshake candidate
+  of the transition has a fresh core route.
+  Then every class that either life can activate at
+  transition $e$ has a rekey input hidden under its own bridge: \cref{lem:record-export} for a
+  handshake class and \cref{lem:inband-input} for an in-band class, whose family exists by (ii)
+  and is fresh by the third condition, which is about the slots that made the accepted cores
+  and does not depend on identifying their life with the partner life. The anchors $(e,s)$ of
+  those classes are eligible whatever the reveal returned. Each target of epoch $e+1$ or later
+  that meets its own record-level freshness, and for a later epoch the conditions of
+  \cref{thm:channel} on the carried halves between the anchor and the target, has the bound of
+  (i), with the losses of (ii) added for the accepted messages, and the transition has
+  \cref{thm:rekey}. A completed in-band rekey thus restores
+  \cref{thm:channel} for that Channel against this adversary, as a completed rekey from a
+  handshake does. Targets of epoch $e$ in a revealed direction stay ineligible, records of
+  epoch $e$ accepted during grace included.
+\item \emph{What that holder can still do.} The adversary of (iii) can drop, delay, reorder and
+  replay the genuine in-band messages and confirmations and, with $AK_e$, make messages that pass
+  the tag check and fail the signature check. \Cref{ass:hybrid-euf} also leaves it another valid
+  signature on an input that was signed, where a component admits one, and with $AK_e$ it can
+  present a genuine core under such a signature and a tag of its own: (ii) is a statement about the
+  signed cores and not about the bytes of a message. The transcript $T$ and the answer's signed
+  input hold cores and no signature, so such a message derives what the genuine one derives. By (ii)
+  and $\mathsf{KSTATE}^{ib}$ (ii), none of this makes a life derive a candidate or stage a
+  transition outside an exchange family. A commitment is superseded only as \cref{thm:rekey} (iii)
+  allows: by a confirmation whose tag verifies under a held candidate, for a strictly higher attempt
+  number, while the commitment is unpromoted. This adversary cannot make such a confirmation for a
+  class whose root it does not hold. It does decide when a genuine one arrives, so by delaying or
+  replaying the initiator's own confirmation of a later attempt it can have an unpromoted commitment
+  superseded by that attempt, which the initiator made, and by nothing else; after promotion nothing
+  supersedes. It can also keep an in-band rekey from completing. These are effects on the order and
+  the completion of genuine transitions; \cref{prop:inband-bounds} states what a Driver and a Link
+  do about a rekey that does not complete.
+\end{enumerate}
+The theorem is conditional on every premise it names and is a statement about the modeled
+construction. Its bounds are for a classical adversary: no premise of the in-band exchange is
+stated in a quantum form.
+\end{theorem}
+
+\begin{proof}
+For (i), replace $H_s$ by \cref{lem:inband-input} where the proofs of
+\cref{thm:channel,lem:rekey-root} replace the reserved rekey input of a Session by
+\cref{lem:record-export}. Slot $j$, where it completes its derivation step, and slot $i$, where it
+completes on the core $A_j$, each consume $H_s$ at most once, with their own carried secret and at
+the binding and epoch of their Channel; slot $i$ may also withdraw, get no answer or complete on
+another core, and then makes no query under $H_s$. These are the at most two queries of the
+fresh-input game. A completion of slot $i$ on the core $A_j$ under another signature is the same
+derivation with the same key, and an answer made anew for the same offer is another answer slot and
+another family at another oracle point, outside a repeat of the honest values, which the stops of
+\cref{lem:inband-input} cover on $I_K$ and which solves the SDH instance on $I_X$. Its key is an
+independent sample. Two independent samples are equal with probability $2^{-256}$, and the argument
+does not exclude that: families with equal inputs and equal other raw inputs are aliases of one raw
+class, as \cref{ass:confirmation} treats them. A slot of a life with another context is in no family
+with $i$ or $j$ and evaluates another point. The auxiliary derivation, where slot $i$ completes on
+another answer core, has an input that the hop sampled and the reduction holds, so the reduction
+computes that class and its descendants itself, as it does for a class with a concrete input. The
+collision event of \cref{lem:rekey-coll} compares only the context and the commitments under the
+carried secrets, which stay concrete, so the route's single HASH charge is unchanged. The remaining
+hops do not look at where the fresh input came from. Item (ii) is \cref{lem:inband-origin}, then
+$\mathsf{KSTATE}^{ib}$ (iii) for an entry that no $\mathsf{SignInband}$ query made, then the
+identifier term for the claim about the partner life. The cores carry the values the slots drew, so
+the responder's answer slot answers the core of an honest offer slot and the initiator's own offer
+slot is answered by an honest answer slot. For (iii), $\mathsf{RevealActive}$ returns $Q_e$, the
+chains, the caches of the active and the detached old receive state and $AK_e$, and, called before
+the life enters epoch $e+1$, neither a value of a slot nor a key of the next epoch. The families of
+the classes that the two lives can activate are those of the accepted cores, and the conditions
+exclude every return of a value of their slots at whichever life, so each such family is fresh; the
+fresh-input game of \cref{lem:rekey-combiner} gives its adversary the carried secret, and
+\cref{lem:admit-sep} lets the reduction give out $AK_e$. The anchor partition of \cref{thm:channel}
+then applies with the transition anchors of (i). Item (iv) lists actions that produce no entry in a
+signing log and no confirmation tag of a class whose root the adversary does not hold; its statement
+on superseding is \cref{thm:rekey} (iii) and $\mathsf{KSTATE}$ (iv).
+\end{proof}
+
+\paragraph{The four cases of a reveal.}
+The claims above separate four cases, and no case is covered by the argument for another.
+\begin{description}[leftmargin=2.3em,style=nextline]
+\item[Active state.]
+$\mathsf{RevealActive}$ gives the chains, the skipped keys, $Q_e$ and $AK_e$ of the current
+epoch. The holder reads and forges in that epoch until a rekey installs a root with a surviving
+route (\cref{thm:channel}). The next in-band rekey that completes under the conditions of
+\cref{thm:inband} (iii) is such a rekey. The holder can prevent its completion and cannot take
+part in it.
+\item[A pending value.]
+$\mathsf{RevealOffer}$ on an outstanding offer returns $x_i$ and $dk_i$, so every family of
+that offer slot loses both routes: whoever also holds $Q_e$ computes the next epoch of each
+class derived from that offer. $\mathsf{RevealCandidate}$ returns an uncommitted candidate's
+root, chains, next carried secret and next admission key, and the candidate paragraph of
+\cref{thm:rekey} applies; by $\mathsf{KSTATE}^{ib}$ (iv) a party that read an in-band candidate
+can have the responder commit to it only at the attempt number of its offer.
+$\mathsf{RevealStaged}$ returns no root, which a staged or committed transition does not keep:
+it returns the chains, the next carried secret, the next admission key and the transition's
+two confirmation values, so its holder reads and forges in the next epoch and cannot compute a
+confirmation for another attempt. The caches of a staged receive state give keys of the next
+epoch in the receiving direction.
+The exposure is of that transition: the classes derived from the revealed values and their
+descendants. A family of another offer slot or answer slot has its own input, and an anchor at
+a later transition is eligible under its own conditions, so a later rekey with a hidden input
+heals again. While $Q_e$ and its copies stay hidden, a revealed offer alone exposes no epoch:
+the old-input route of \cref{lem:rekey-root} still holds.
+\item[The signer.]
+After $\mathsf{RevealSign}$ of every component or $\mathsf{RevealIK}$,
+\cref{lem:inband-origin} gives nothing for that identity. A $\mathsf{SignInband}$ query is
+different: it creates exactly the log entry that the lemma promises, so the lemma still holds
+for the queried input and for every other. What the query defeats is the attribution of that
+entry to an in-band call of an honest Channel life, the signer-clean step of \cref{thm:inband}
+(ii), and only for the queried input. Where that step fails, \cref{thm:inband} (iii) and (iv)
+are not claimed. A party with the active state of a Channel and
+the use of an endpoint's signer makes offers or answers as that endpoint does, knows the rekey
+input and $Q_e$, and derives the next epoch; no in-band rekey heals against it. This is the
+position of a rekey from a handshake when the identity key is compromised. The two differ in
+one respect. $\mathsf{SignInband}$ signs under $\Lambda_O$ and $\Lambda_A$ only, so the core
+origin results of \cref{lem:authi,thm:main} keep their bounds against a party that can use the
+in-band signer and does not hold the identity key, and a rekey from a fresh handshake heals
+against that party under its own premises. A party with the signer and without the Channel's
+state does not hold $Q_e$, and the old-input route applies.
+\item[Delay alone.]
+An adversary that reveals nothing, or the holder of \cref{thm:inband} (iv), may drop, delay,
+reorder and replay frames. Every result of this section is a safety statement that holds on
+every schedule, so none is affected. Only completion is: \cref{prop:inband-bounds} and the
+conditional-liveness paragraph above state what follows.
+\end{description}
+
+\paragraph{Outside the in-band result.}
+The argument models the in-band derivation as a second random oracle on both routes
+(\cref{def:inband-kdf}); that idealization is not derived. The reading of the ML-KEM route without
+it (\cref{rem:inband-concrete}) rests on \cref{ass:inband-extract}, is a separate statement and
+carries no result here. The argument models the byte layouts of SPEC section 11 and does not prove
+that the implementation's ordering of checks, locking around the signer or erasure refines
+$\mathsf{KSTATE}^{ib}$. Standard-library copies of an X25519 scalar or an ML-KEM decapsulation key
+that the implementation cannot clear are pending values in the sense above for as long as they
+survive. Four CryptoVerif games check steps of the argument under the interfaces their README
+states: the common rekey input of a family on each route, the admission key and the instance
+identifier beside the other expansions of a root, and the signing-log entries of
+\cref{lem:inband-origin}. They contain no Channel state and no oracle that reveals a pending value
+at the adversary's choice; each game on the rekey input gives out, by its construction, the offer
+slot's pending value that its route leaves to the adversary. One ProVerif model, \texttt{inband.pv},
+keeps the four cases apart as structural checks in its ideal symbolic setting, with the root of a
+Channel taken as a fresh value that its two endpoints hold; it establishes no state premise and has
+no order of attempts, no bound and no handshake, and its README says which pending values it
+expresses. No TLA+ model contains the exchange.

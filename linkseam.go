@@ -23,7 +23,55 @@ func init() {
 	linkseam.ConsumeRecordRoot = linkConsumeRecordRoot
 	linkseam.ConsumeRekeyInput = linkConsumeRekeyInput
 	linkseam.Identities = linkIdentities
+	linkseam.X25519Generate = newX25519KeyPair
+	linkseam.X25519 = linkX25519
+	linkseam.X25519CheckPublic = rejectSmallOrderCanonical
+	linkseam.KEMGenerate = linkKEMGenerate
+	linkseam.KEMEncapsulate = kemEncapsulate
+	linkseam.VerifyInbandOffer = linkVerifyInbandOffer
+	linkseam.VerifyInbandAnswer = linkVerifyInbandAnswer
 }
+
+func linkVerifyInbandOffer(peer []byte, binding [48]byte, instance [32]byte, offer, signature []byte) bool {
+	return verifyInbandOffer(peer, binding, instance, offer, signature)
+}
+
+func linkVerifyInbandAnswer(peer []byte, binding [48]byte, instance [32]byte, offer, answer, signature []byte) bool {
+	return verifyInbandAnswer(peer, binding, instance, offer, answer, signature)
+}
+
+// linkKEMKey is a kemPrivate as package record holds it.
+type linkKEMKey struct {
+	k *kemPrivate
+}
+
+func linkKEMGenerate() (linkseam.KEMKey, error) {
+	k, err := newKEMPrivate()
+	if err != nil {
+		return nil, err
+	}
+	return linkKEMKey{k: k}, nil
+}
+
+// Public returns the encapsulation key, or ErrZeroed once any copy of the
+// handle has zeroed the key.
+func (l linkKEMKey) Public() ([MLKEMEncapsulationKeySize]byte, error) {
+	return l.k.encapsPublic()
+}
+
+// linkX25519 is dh for a scalar a caller holds and clears: an all-zero
+// scalar is a cleared key, which dh would clamp to a fixed scalar, so it is
+// refused before the multiplication.
+func linkX25519(scalar, point []byte) ([]byte, error) {
+	if isAllZero(scalar) {
+		return nil, fmt.Errorf("%w: x25519 scalar is all zero", ErrInvalidKey)
+	}
+	return dh(scalar, point)
+}
+
+func (l linkKEMKey) Decapsulate(ct []byte) ([]byte, error) { return l.k.decapsulate(ct) }
+
+func (l linkKEMKey) Zero() { l.k.zero() }
 
 func linkSession(v any) (*sessionState, error) {
 	s, ok := v.(*Session)

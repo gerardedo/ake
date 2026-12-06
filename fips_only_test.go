@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"edo.dev/ake"
+	"edo.dev/ake/internal/linkseam"
 )
 
 // fipsOnlyCopy names the environment variable that marks a copy of the
@@ -88,7 +89,8 @@ func runFIPSOnlyCopies(t *testing.T, name, copyVar string) {
 // completes with each party in each role, the two Sessions of each exchange
 // records both ways, an Envelope is sealed, encoded, decoded and opened,
 // and the two restore functions restore a signed prekey and a one-time
-// prekey from what their pairs return, which then serve a handshake. The
+// prekey from what their pairs return, which then serve a handshake; the two
+// identities sign an in-band rekey offer and answer, which verify. The
 // mode is set when a process starts, so the test runs a copy of itself with
 // GODEBUG=fips140=only and checks the calls there. The exercises fipsParty,
 // fipsVerifiedBundle and fipsHandshake each call done as their last
@@ -180,7 +182,8 @@ func TestPackageRunsInFIPS140OnlyMode(t *testing.T) {
 	fipsHandshake(t, exercises, alice, bob, now, restoredOTK, restoredSPK)
 	fipsStatementRefusal(t, exercises)
 	fipsStatementWorkerBoundary(t, exercises)
-	exercises.require(t, map[string]int{"fipsParty": 2, "fipsVerifiedBundle": 4, "fipsHandshake": 3, "fipsStatementRefusal": 1, "fipsStatementWorkerBoundary": 1})
+	fipsInbandSignatures(t, exercises, alice, bob)
+	exercises.require(t, map[string]int{"fipsParty": 2, "fipsVerifiedBundle": 4, "fipsHandshake": 3, "fipsStatementRefusal": 1, "fipsStatementWorkerBoundary": 1, "fipsInbandSignatures": 1})
 	// Logged last, so that the line says the test function reached its end.
 	t.Log(fipsOnlyEnforced)
 }
@@ -297,6 +300,41 @@ func fipsStatementWorkerBoundary(t *testing.T, exercises fipsExercises) {
 		t.Fatalf("statement update on an enforced worker = %v, want ErrStatementUnavailable", signErr)
 	}
 	exercises.done("fipsStatementWorkerBoundary")
+}
+
+// fipsInbandSignatures has the initiator sign an in-band rekey offer and the
+// responder its answer, as a record channel's signers do, and verifies each
+// through the seam package record uses: both composite signatures run under
+// enforcement, as the handshake's do, and a changed signature is refused.
+func fipsInbandSignatures(t *testing.T, exercises fipsExercises, initiator, responder *fipsPeer) {
+	t.Helper()
+	var binding ake.SessionBinding
+	for i := range binding {
+		binding[i] = byte(i + 1)
+	}
+	instance := bytes.Repeat([]byte{0x5e}, 32)
+	offer := bytes.Repeat([]byte{0x01}, 1608)
+	answer := append(bytes.Clone(offer[:8]), bytes.Repeat([]byte{0x02}, 1600)...)
+	sigO, err := initiator.id.SignInbandOffer(context.Background(), binding, instance, offer)
+	if err != nil {
+		t.Fatalf("SignInbandOffer: %v", err)
+	}
+	sigA, err := responder.id.SignInbandAnswer(context.Background(), binding, instance, offer, answer)
+	if err != nil {
+		t.Fatalf("SignInbandAnswer: %v", err)
+	}
+	initiatorPublic, responderPublic := initiator.id.Public(), responder.id.Public()
+	if !linkseam.VerifyInbandOffer(initiatorPublic[:], binding, [32]byte(instance), offer, sigO) {
+		t.Fatal("the offer signature does not verify")
+	}
+	if !linkseam.VerifyInbandAnswer(responderPublic[:], binding, [32]byte(instance), offer, answer, sigA) {
+		t.Fatal("the answer signature does not verify")
+	}
+	sigO[0] ^= 1
+	if linkseam.VerifyInbandOffer(initiatorPublic[:], binding, [32]byte(instance), offer, sigO) {
+		t.Fatal("a changed offer signature verifies")
+	}
+	exercises.done("fipsInbandSignatures")
 }
 
 // fipsExercises counts, by name, how often each exercise of a FIPS 140-only

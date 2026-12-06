@@ -3,6 +3,8 @@
 package record
 
 import (
+	"cmp"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,9 +19,10 @@ import (
 )
 
 // Frame kinds: the first byte of everything a Driver emits and accepts. A
-// Driver uses the first two. A Link, which puts a channel tag before the
-// kind, uses the next two as well, and a Driver never sees them. Kinds 0x04
-// to 0xFF are reserved.
+// Driver uses the first two, and the last two when its Channel has an
+// in-band signer; any other Driver treats those two as unknown. A Link,
+// which puts a channel tag before the kind, uses 0x02 and 0x03 as well, and
+// a Driver never sees them. Kinds 0x06 to 0xFF are reserved.
 const (
 	// frameRecord is followed by one Channel record.
 	frameRecord byte = 0x00
@@ -32,6 +35,11 @@ const (
 	// frameRefusal is followed by a 16-byte message authentication code: a
 	// Link's refusal of a new-channel handshake whose options differ.
 	frameRefusal byte = 0x03
+	// frameInbandOffer is followed by an in-band rekey offer and
+	// frameInbandAnswer by an in-band rekey answer, each as Marshal gives
+	// it, InbandOfferSize bytes.
+	frameInbandOffer  byte = 0x04
+	frameInbandAnswer byte = 0x05
 )
 
 // Directions of a control frame.
@@ -91,15 +99,18 @@ func controlFrame(direction byte, value RekeyConfirmation) []byte {
 
 // ErrRebuildRequired reports that a Driver gave up on a rekey after its
 // initiator had activated the new epoch: the responder did not follow before
-// RekeyTimeout ended, or none of its records of the new epoch arrived. The
-// Channel pair cannot continue. A Link that owns the Driver replaces the
-// pair by itself; an application that uses a Driver directly zeroes it and
-// builds a new pair from a fresh handshake marked PurposeNewChannel, in the
-// way the package documentation describes. Seal, Receive, Tick, StartRekey
-// and AddHandshake return it from then on. Epoch, ReceiveEpoch,
-// NextSequence, Rekeying, Wake and Zero do not: the epochs and the number
-// the next record would have had stay readable for a log line, Rekeying is
-// false and Wake is the zero time.
+// RekeyTimeout ended, or none of its records of the new epoch arrived. A
+// Driver whose Channel has an in-band signer also reports it on the
+// initiator after three aborted attempts in a row, of either kind: rekeys
+// that keep failing are taken as a sign that the two ends do not hold the
+// same keys. The Channel pair cannot continue. A Link that owns the Driver
+// replaces the pair by itself; an application that uses a Driver directly
+// zeroes it and builds a new pair from a fresh handshake marked
+// PurposeNewChannel, in the way the package documentation describes. Seal,
+// Receive, Tick, StartRekey and AddHandshake return it from then on. Epoch,
+// ReceiveEpoch, NextSequence, Rekeying, Wake and Zero do not: the epochs and
+// the number the next record would have had stay readable for a log line,
+// Rekeying is false and Wake is the zero time.
 var ErrRebuildRequired = errors.New("ake/record: channel pair must be rebuilt")
 
 // ErrDriverRecord reports a record that authenticated, so the peer sealed
@@ -189,7 +200,14 @@ func OpenHandshakePurpose(pending *ake.PendingSession, nonce, ciphertext []byte)
 	return session, HandshakePurpose(plaintext[0]), nil
 }
 
-// DriverOptions configures a Driver. Both durations are required.
+// DriverOptions configures a Driver. ResendInterval and RekeyTimeout are
+// required. RekeyInterval and RekeyAfterRecords schedule in-band rekeys and
+// have effect only on a Driver whose Channel has an in-band signer
+// (ChannelOptions.Signer): such a Driver runs in-band rekeys by itself, and
+// no other Driver does. Both endpoints of a pair must have a signer or
+// neither: a Driver without one does not answer its peer's in-band rekeys,
+// whose attempts then abort until three in a row report
+// DriverRebuildRequired.
 type DriverOptions struct {
 	// The blank field keeps literals of this type keyed, so that a field
 	// can be added.
@@ -202,16 +220,25 @@ type DriverOptions struct {
 	// answer to the initiator's. It must be positive.
 	ResendInterval time.Duration
 	// RekeyTimeout bounds each waiting state. The initiator aborts an attempt
-	// whose reply has not verified after it, and reports
-	// DriverRebuildRequired when the responder has not followed that long
-	// after activation. The responder destroys its candidates when no
-	// confirmation has named one that long after the last handshake, and
-	// keeps the first record of a new epoch for exactly that long after it
-	// followed; nothing that arrives extends either. It must be greater than
-	// ResendInterval, and should allow for several resends. Both endpoints
-	// should use the same value: the responder keeps its first record only
-	// as long as its own timeout, and an initiator that waits longer than
-	// that can ask for it in vain.
+	// whose reply has not verified after it, and reports DriverRebuildRequired
+	// when the responder has not followed that long after activation; nothing
+	// that arrives extends either. The responder keeps its first record of a
+	// new epoch, to send again, until RekeyTimeout after it followed, which
+	// nothing that arrives extends; where it follows into a later epoch
+	// before then, that epoch's first record takes its place. The responder
+	// destroys its candidates when no confirmation has named one by the time
+	// its candidate timer holds; while an in-band answer of its is being made
+	// and the answer's step has not expired, that waits. A handshake sets
+	// that timer to RekeyTimeout after it, beside a commitment only on a
+	// Driver that runs in-band rekeys. On such a Driver, an in-band answer
+	// made anew moves the timer to RekeyTimeout after that answer, and an
+	// in-band step that a Tick finds past its deadline moves it to that
+	// deadline, each only where that is later; an answer sent again from the
+	// cache does not move it. It must be greater than ResendInterval, and
+	// should allow for several resends. Both endpoints should use the same
+	// value: the responder keeps its first record only as long as its own
+	// timeout, and an initiator that waits longer than that can ask for it in
+	// vain.
 	RekeyTimeout time.Duration
 	// AAD is associated data bound into every record of this Driver, such as
 	// a channel identifier. Both endpoints must use the same value. It may be
@@ -220,15 +247,36 @@ type DriverOptions struct {
 	// record with the result as the aad of Channel.Seal, which takes at most
 	// 2^32 - 1 bytes, or 2^31 - 44, so NewDriver refuses a longer AAD.
 	AAD []byte
+	// RekeyInterval is how long after the last completed rekey of either
+	// kind, or after the first call that gave the Driver the time, an
+	// in-band rekey becomes due on the channel initiator, once application
+	// records have passed in either direction since. Zero means 2 minutes,
+	// and NewDriver refuses a negative value. The responder takes it and
+	// never starts a rekey: it answers the initiator's.
+	RekeyInterval time.Duration
+	// RekeyAfterRecords makes an in-band rekey due on the channel initiator
+	// as soon as this many application records, those it sealed and those
+	// it opened together, have passed since the last completed rekey, before
+	// RekeyInterval ends. Zero means 2^20.
+	RekeyAfterRecords uint64
 }
+
+// The defaults of DriverOptions.RekeyInterval and
+// DriverOptions.RekeyAfterRecords.
+const (
+	defaultRekeyInterval     = 2 * time.Minute
+	defaultRekeyAfterRecords = 1 << 20
+)
 
 // DriverEvent reports a change of rekey state.
 //
 // Each event has a name, which String returns and MarshalText writes, and
 // the names are part of what a stored or logged DriverOutput holds, so they
 // stay as they are: "none" for DriverNoEvent, "rekey completed" for
-// DriverRekeyCompleted, "rekey aborted" for DriverRekeyAborted and
-// "rebuild required" for DriverRebuildRequired.
+// DriverRekeyCompleted, "rekey aborted" for DriverRekeyAborted, "rebuild
+// required" for DriverRebuildRequired, "in-band rekey completed" for
+// DriverInbandRekeyCompleted and "in-band rekey aborted" for
+// DriverInbandRekeyAborted.
 //
 // Later versions may add events. Give a switch over them a default case
 // and treat an event it does not name as informational. UnmarshalText
@@ -240,18 +288,31 @@ type DriverEvent uint8
 const (
 	// DriverNoEvent means nothing to report.
 	DriverNoEvent DriverEvent = iota
-	// DriverRekeyCompleted means this endpoint has finished a rekey. On the
-	// initiator both of its directions are on the new epoch and another
-	// rekey may start. On the responder it has activated the new epoch; its
-	// first record of that epoch is among the records to send.
+	// DriverRekeyCompleted means this endpoint has finished a rekey from a
+	// handshake (StartRekey, AddHandshake). On the initiator both of its
+	// directions are on the new epoch and another rekey may start. On the
+	// responder it has activated the new epoch; its first record of that
+	// epoch is among the records to send.
 	DriverRekeyCompleted
-	// DriverRekeyAborted means the initiator withdrew an attempt whose reply
-	// did not verify in time. The current epoch is unaffected. Start again
-	// with a fresh handshake when convenient.
+	// DriverRekeyAborted means the initiator withdrew an attempt that
+	// StartRekey started, whose reply did not verify in time. The current
+	// epoch is unaffected. Start again with a fresh handshake when
+	// convenient.
 	DriverRekeyAborted
 	// DriverRebuildRequired means the same as ErrRebuildRequired, which the
 	// calls listed there return from then on.
 	DriverRebuildRequired
+	// DriverInbandRekeyCompleted means this endpoint has finished an in-band
+	// rekey, which the Driver ran by itself, in the way DriverRekeyCompleted
+	// describes for a rekey from a handshake. It asks nothing of the
+	// application.
+	DriverInbandRekeyCompleted
+	// DriverInbandRekeyAborted means the initiator withdrew an in-band
+	// attempt: its answer or the reply did not verify within RekeyTimeout,
+	// or its signer failed. The current epoch is unaffected, and the Driver
+	// starts the next attempt by itself, no sooner than one RekeyInterval
+	// later. It asks nothing of the application.
+	DriverInbandRekeyAborted
 
 	// driverEvents is the number of events that have a name.
 	driverEvents
@@ -316,6 +377,10 @@ func (e DriverEvent) String() string {
 		return "rekey aborted"
 	case DriverRebuildRequired:
 		return "rebuild required"
+	case DriverInbandRekeyCompleted:
+		return "in-band rekey completed"
+	case DriverInbandRekeyAborted:
+		return "in-band rekey aborted"
 	default:
 		return fmt.Sprintf("DriverEvent(%d)", uint8(e))
 	}
@@ -394,9 +459,16 @@ type DriverOutput struct {
 	LossAnomaly bool
 
 	// The rest is for a Link that owns the Driver: inner is the record's
-	// type and innerPayload its payload when the type is one of a Link's.
+	// type and innerPayload its payload when the type is one of a Link's,
+	// and inband what this call did with an in-band rekey.
 	inner        byte
 	innerPayload []byte
+	inband       driverInbandSignal
+	// job is the in-band step whose signature the output waits for, set by
+	// tickStep and receiveStep and nil in every output a call of the
+	// Driver's returns: the caller has it signed and finishes it
+	// (inbandJob).
+	job *inbandJob
 }
 
 type driverPhase uint8
@@ -409,6 +481,9 @@ const (
 	// driverAwaitingFollow: the initiator activated and retransmits its first
 	// record of the new epoch until its receiving direction has followed.
 	driverAwaitingFollow
+	// driverAwaitingAnswer: the initiator started an in-band attempt and
+	// resends its offer until an answer verifies.
+	driverAwaitingAnswer
 )
 
 // Driver runs the rekey procedure of one endpoint of a Channel pair, so that
@@ -424,8 +499,14 @@ const (
 // Driver, with the same DriverOptions.AAD. What a Driver emits is for a
 // Driver's Receive; it does not open with Channel.Open.
 //
-// A Driver does no I/O, starts no goroutine and reads no clock. The
-// application passes every frame that arrives to Receive, starts a rekey
+// A Driver does no I/O, starts no goroutine and reads no clock, with one
+// exception: a call that has an in-band message signed gives the signer,
+// whichever signer it is, a context that also ends at most RekeyTimeout of real
+// time after the Driver made it, which it does inside the call, when it begins
+// the step that signs, so that a signer that waits, and returns when its
+// context ends, stops even when the application's timers run on the goroutine
+// it holds up; the context's timer runs its callback on a goroutine of its own.
+// The application passes every frame that arrives to Receive, starts a rekey
 // with StartRekey on the channel initiator, passes each rekey handshake to
 // AddHandshake on the responder, and calls Tick when the time that Wake
 // reports has come. Each call returns the records to send and the plaintext
@@ -437,7 +518,15 @@ const (
 // Tick is due. Read Wake after any of them and set one timer from it. Where
 // several goroutines make these calls, the one that owns the timer reads
 // Wake again after each of them has returned; Wake is the current answer
-// whatever order the calls' results are handled in.
+// whatever order the calls' results are handled in. A Driver that runs
+// in-band rekeys (below) has a timer from the start: read Wake once after
+// NewDriver as well. On the initiator of such a Driver a Seal can change
+// it too. While no attempt runs, the Seal that brings the application
+// records to RekeyAfterRecords makes the rekey due at the earliest time
+// the schedule allows: at once, or, after an aborted in-band attempt, one
+// RekeyInterval after that abort. Read Wake after Seal, or let the timer
+// the schedule already has, at most one RekeyInterval away, find the rekey
+// due.
 //
 // The Driver carries out the rules that the package documentation gives the
 // application: the initiator resends its confirmation until the reply
@@ -450,6 +539,43 @@ const (
 // the responder destroys candidates that no confirmation names in time. It
 // does not perform handshakes, and it does not retransmit application data.
 // SPEC.md section 12 specifies its frames and its behavior.
+//
+// A Driver whose Channel has an in-band signer (ChannelOptions.Signer) also
+// runs in-band rekeys by itself, with Channel.OfferInbandRekey,
+// AnswerInbandRekey and CompleteInbandRekey, so that the keys of a busy channel
+// change without a handshake and without the application. The initiator starts
+// one when it is due by DriverOptions.RekeyInterval or RekeyAfterRecords, at a
+// Tick or at the Receive of an application record, whose output then carries
+// the offer, or the end of an attempt that ends in that step, or neither where
+// another call ends the attempt while that one waits for the signer (Receive);
+// Seal never starts one, and neither does a Receive whose output already
+// reports an event when its record has opened, which leaves a rekey that came
+// due meanwhile to the next Tick. It resends the offer, the same bytes, every
+// ResendInterval until an answer verifies, and withdraws the attempt one
+// RekeyTimeout after it started it (DriverInbandRekeyAborted), waiting one
+// whole RekeyInterval before the next. The responder answers each offer, a
+// repeated one with the same answer, and destroys the candidates no
+// confirmation has named one RekeyTimeout after its answer, or later where
+// DriverOptions.RekeyTimeout says (Channel.DiscardRekeyCandidates). From the
+// confirmation on, an in-band rekey goes as one from a handshake does, and it
+// ends in DriverInbandRekeyCompleted. Each endpoint verifies at most 4
+// signatures within any ResendInterval that turn out not to be its peer's,
+// and the responder encapsulates for at most one new offer a ResendInterval;
+// an in-band frame beyond either limit is dropped unverified. StartRekey
+// withdraws an in-band attempt that has not activated and starts its own.
+//
+// The limit on failed verifications counts signatures that fail: it bounds the
+// work that frames with such signatures can cost once they pass the admission
+// tag. A frame that the peer signed and whose public value is then refused
+// costs a verification and counts toward neither limit; it takes a peer that
+// misbehaves, or the use of its identity key or signer, to make one. The limit
+// is a limit on the genuine frames too: a party that holds the current epoch's
+// admission key, which is channel state, and can only add frames to the path,
+// can keep it used up with forged signatures, so that the genuine offers or
+// answers are dropped and the attempts abort. The channel then goes on under
+// its current keys until the third abort in a row reports
+// DriverRebuildRequired. Such a party delays a rekey and cannot complete one:
+// it holds no signing key.
 //
 // A direction stopped by a gap of more than MaxSkip records resumes at the
 // next rekey: the confirmation and the reply do not cross the stopped
@@ -484,17 +610,48 @@ const (
 // fault. The channel keeps working on the current epoch in both directions,
 // and the initiator's next attempt, whenever it comes, releases the
 // commitment. Waiting costs the responder nothing but the memory of the
-// candidates it still holds.
+// candidates it still holds. It is the commitment that has no timer: on a
+// Driver that runs in-band rekeys the timer of the candidates runs on
+// beside it and destroys those no confirmation has named
+// (Channel.DiscardRekeyCandidates), and leaves the commitment. A handshake sets
+// the timer to one RekeyTimeout after it; an in-band answer made anew moves it
+// to one RekeyTimeout after that answer, and a step that expires to that step's
+// deadline, each where that is later; an answer sent again from the cache does
+// not move it.
 //
 // A Driver is the way to rekey a Channel pair. It is built on six Channel
 // methods (StageRekey, AddRekeyCandidate, AcceptRekeyConfirmation,
-// VerifyRekeyConfirmation, ActivateRekey and AbortRekey); use those directly
-// only for a framing of your own.
+// VerifyRekeyConfirmation, ActivateRekey and AbortRekey) and, for in-band
+// rekeys, on four more (OfferInbandRekey, AnswerInbandRekey,
+// CompleteInbandRekey and DiscardRekeyCandidates); use those directly only
+// for a framing of your own.
 //
 // All methods are safe for concurrent use. Seal may run concurrently with
-// Receive; the other calls run one at a time. A Driver must not be copied.
-// A copy, which go vet's copylocks check reports, is another handle on the
-// same state: Zero through either closes both.
+// Receive; the other calls run one at a time, except that a call that has an
+// in-band message signed or verified lets the others run while the signer or
+// the verification does: a slow signer holds up no Seal and no Receive of a
+// record on another goroutine. It does hold up the call that has it sign: a
+// Tick, the Receive of the application record that made a rekey due, which
+// returns that record only when the signer has returned (Receive), or, on the
+// responder, the Receive of an offer, whose answer it signs. One in-band
+// message is signed or verified at a time, and an in-band frame that arrives
+// meanwhile is dropped. The signer's context ends at Zero, at the rekey timeout
+// of the step it signs for, as the first Tick that finds that timeout passed
+// sees it, and at most RekeyTimeout of real time after the Driver made that
+// context, when it began the step inside the call: the time the call waited for
+// the Driver's lock before that is not part of it. The step's deadlines are
+// counted from the time that call was given, so a slow signer uses up part of
+// them. No second step starts until a step whose attempt has ended has returned
+// from its signer. On the initiator each due time that passes meanwhile counts
+// as an aborted in-band attempt, so that a signer that never returns leads
+// there to DriverRebuildRequired after three; a Tick that finds one or more due
+// times passed counts one abort, as a late Tick starts one attempt. On the
+// responder, which has no attempts to abort, the reservation of such a step and
+// the candidates no confirmation has named are destroyed by the Tick that finds
+// the step's deadline passed, or later when a handshake candidate's deadline is
+// later. A Driver must not be copied. A copy, which go vet's copylocks check
+// reports, is another handle on the same state: Zero through either closes
+// both.
 type Driver struct {
 	_ noCopy
 	_ [0]func()
@@ -519,8 +676,26 @@ type driverState struct {
 	// record types 0x04 to 0x07 are then passed up to it and not refused.
 	link bool
 
+	// inband is set when the Channel has an in-band signer: the Driver then
+	// runs in-band rekeys, on the schedule of interval and afterRecords, and
+	// the signer's calls get contexts derived from ctx, which cancel ends at
+	// Zero. None of them changes after NewDriver.
+	inband       bool
+	interval     time.Duration
+	afterRecords uint64
+	ctx          context.Context
+	cancel       context.CancelFunc
+
 	closed atomic.Bool
 	failed atomic.Bool
+	// receiveOnly is set once, by retire, on the Driver of a channel a Link
+	// replaced: it opens, counts and delivers records, and sends nothing.
+	receiveOnly atomic.Bool
+
+	// traffic counts the application records sealed and opened since the
+	// last completed rekey, for the in-band schedule, up to afterRecords
+	// (countTraffic). Seal adds to it under sealMu alone, so it is atomic.
+	traffic atomic.Uint64
 
 	// sealMu keeps the first record of a new epoch first: activation and the
 	// sealing of that record happen under it, and so does every other Seal.
@@ -535,16 +710,41 @@ type driverState struct {
 	deadline     time.Time
 	nextResend   time.Time
 
+	// In-band rekeys, guarded by mu (driver_inband.go). The initiator's
+	// attempt in progress is in-band when attemptInband is set, and
+	// offerFrame is the frame of its offer once signed. attempts counts the
+	// ends of
+	// attempts, completed, aborted or withdrawn, so that a call that ran
+	// without mu can tell that the attempt it worked for has ended. op is the
+	// in-band call running without mu, if any.
+	attemptInband bool
+	offerFrame    []byte
+	attempts      uint64
+	op            *inbandOp
+	// preAnswer is set, by a Link, on the Driver of its own attempt until
+	// the answer that the attempt's channel begins with has opened: no
+	// in-band rekey is due meanwhile (setPreAnswer).
+	preAnswer bool
+	inbandDriverSchedule
+	inbandDriverLimits
+	inbandDriverResponder
+	// aborts counts the attempts of either kind aborted in a row, with a
+	// signer only.
+	aborts int
+
 	// Both roles: the kept first record of the newest epoch.
 	first []byte
 
-	// Responder.
+	// Responder. candidateDeadline is when the candidates no confirmation
+	// has named are destroyed, and it is a timer only while candidateArmed is
+	// set: the time itself can be the zero time or one before it.
 	kept              RekeyConfirmation
 	keptLive          bool
 	replied           RekeyConfirmation
 	lastReply         time.Time
 	committed         bool
 	candidateDeadline time.Time
+	candidateArmed    bool
 	firstUntil        time.Time
 	firstResent       time.Time
 
@@ -572,13 +772,21 @@ type driverState struct {
 // channel directly afterwards. The role is the Channel's.
 //
 // channel must be at epoch 0 in both directions with no rekey under way: no
-// transition staged or committed (StageRekey, AcceptRekeyConfirmation) and
-// no candidate held (AddRekeyCandidate). Records it sealed and opened
+// transition staged or committed (StageRekey, CompleteInbandRekey,
+// AcceptRekeyConfirmation), no in-band offer outstanding or being made
+// (OfferInbandRekey), and no candidate held or answer being made
+// (AddRekeyCandidate, AnswerInbandRekey). Records it sealed and opened
 // before do not matter, except that the Driver's records continue their
 // sequence numbers, and neither does an attempt that AbortRekey ended.
 // A Driver starts idle, with no attempt, no commitment and no loss report
 // pending: it could not finish a rekey the Channel had begun, and it
 // expects an epoch opener in every epoch after the first.
+//
+// A channel with an in-band signer (ChannelOptions.Signer) makes a Driver
+// that runs in-band rekeys by itself on DriverOptions.RekeyInterval and
+// DriverOptions.RekeyAfterRecords, as the Driver type describes. On the
+// channel initiator such a Driver has a timer from the start, so read Wake
+// once after NewDriver. The peer's Driver must have a signer as well.
 //
 // A Driver adds nothing to the Channel's initial keys. A responder whose
 // one-time-prekey store is rolled back, and which accepts a recorded
@@ -590,11 +798,11 @@ type driverState struct {
 //
 // It returns an error wrapping ake.ErrUsage for a nil channel, a
 // ResendInterval that is not positive, a RekeyTimeout that is not greater
-// than ResendInterval, or an AAD longer than DriverOptions.AAD allows, with
-// which no record could be sealed, and ErrClosed for a channel that has been
-// zeroed. It also returns an error wrapping ake.ErrUsage for a live channel
-// that has left epoch 0 or has a rekey under way. On error the caller still
-// owns channel.
+// than ResendInterval, a negative RekeyInterval, or an AAD longer than
+// DriverOptions.AAD allows, with which no record could be sealed, and
+// ErrClosed for a channel that has been zeroed. It also returns an error
+// wrapping ake.ErrUsage for a live channel that has left epoch 0 or has a
+// rekey under way. On error the caller still owns channel.
 func NewDriver(channel *Channel, opts DriverOptions) (*Driver, error) {
 	if channel == nil {
 		return nil, fmt.Errorf("%w: channel required", ake.ErrUsage)
@@ -604,6 +812,9 @@ func NewDriver(channel *Channel, opts DriverOptions) (*Driver, error) {
 	}
 	if opts.RekeyTimeout <= opts.ResendInterval {
 		return nil, fmt.Errorf("%w: rekey timeout must be greater than the resend interval", ake.ErrUsage)
+	}
+	if opts.RekeyInterval < 0 {
+		return nil, fmt.Errorf("%w: rekey interval must not be negative", ake.ErrUsage)
 	}
 	// The AAD is judged by its length alone, before it is read: framed under
 	// the Driver's label it is the aad of every record, and Channel.Seal
@@ -621,13 +832,22 @@ func NewDriver(channel *Channel, opts DriverOptions) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Driver{driverState: &driverState{
-		ch:        channel,
-		initiator: channel.role == ake.RoleInitiator,
-		resend:    opts.ResendInterval,
-		timeout:   opts.RekeyTimeout,
-		aad:       aad,
-	}}, nil
+	d := &driverState{
+		ch:           channel,
+		initiator:    channel.role == ake.RoleInitiator,
+		resend:       opts.ResendInterval,
+		timeout:      opts.RekeyTimeout,
+		aad:          aad,
+		inband:       channel.signing != nil,
+		interval:     cmp.Or(opts.RekeyInterval, defaultRekeyInterval),
+		afterRecords: cmp.Or(opts.RekeyAfterRecords, defaultRekeyAfterRecords),
+	}
+	if d.inband {
+		// Each in-band step's context derives from this one, which ends at
+		// Zero. Neither starts a goroutine or a timer.
+		d.ctx, d.cancel = context.WithCancel(context.Background())
+	}
+	return &Driver{driverState: d}, nil
 }
 
 var errNilDriver = fmt.Errorf("%w: nil or uninitialized Driver", ake.ErrUsage)
@@ -648,8 +868,11 @@ func (d *Driver) usable() error {
 }
 
 // seal seals one typed record and returns it as a record frame. The caller
-// holds sealMu.
+// holds sealMu. A Driver in receive-only mode (retire) seals nothing.
 func (d *Driver) seal(kind byte, payload []byte) ([]byte, error) {
+	if d.receiveOnly.Load() {
+		return nil, errReceiveOnly
+	}
 	if kind == driverData && d.appSealed == math.MaxUint64 {
 		return nil, errDriverDataExhausted
 	}
@@ -663,10 +886,29 @@ func (d *Driver) seal(kind byte, payload []byte) ([]byte, error) {
 	}
 	if kind == driverData {
 		d.appSealed++
+		d.countTraffic()
 	}
 	frame := make([]byte, 0, 1+len(wire))
 	frame = append(frame, frameRecord)
 	return append(frame, wire...), nil
+}
+
+// countTraffic counts one application record, sealed or opened, for the
+// in-band schedule. The count stops at afterRecords, at which a rekey is due
+// whatever passes after it, so that the sends and the deliveries together,
+// each with a lifetime limit of its own, never carry it past the largest
+// number and back under afterRecords. Seal counts holding sealMu and
+// Receive holding mu, so the step is a compare-and-swap.
+func (d *Driver) countTraffic() {
+	if !d.inband {
+		return
+	}
+	for {
+		traffic := d.traffic.Load()
+		if traffic >= d.afterRecords || d.traffic.CompareAndSwap(traffic, traffic+1) {
+			return
+		}
+	}
 }
 
 // sealInner seals a record of one of the Link's types and returns it as a
@@ -760,10 +1002,15 @@ func (d *Driver) SealNumbered(plaintext []byte) (frame []byte, pos RecordPositio
 
 // activate switches the sending direction to the staged epoch and seals the
 // record that opens it, as one step with respect to Seal, so that the kept
-// record is the first of the epoch. The caller holds mu.
+// record is the first of the epoch. The caller holds mu. A Driver in
+// receive-only mode (retire), which retire sets holding mu and sealMu,
+// activates nothing: the check is made here, right before the activation.
 func (d *Driver) activate() error {
 	d.sealMu.Lock()
 	defer d.sealMu.Unlock()
+	if d.receiveOnly.Load() {
+		return errReceiveOnly
+	}
 	if _, err := d.ch.ActivateRekey(); err != nil {
 		return err
 	}
@@ -816,10 +1063,66 @@ func (d *Driver) activate() error {
 // one ResendInterval old, and a reply when none is awaited are accepted
 // silently, with Dropped nil.
 //
+// A Driver that runs in-band rekeys also takes the two in-band kinds: an
+// offer on the responder, whose answer the output holds, and an answer on
+// the initiator, whose confirmation the output holds. One of the wrong
+// length, or sent to the role that sends it, is malformed. Any other that is
+// refused is reported with the error of AnswerInbandRekey or
+// CompleteInbandRekey, or with one matching ErrRekeyState when it is held
+// back unverified: by the limits on in-band work, or because another
+// in-band message is being signed or verified. An answer when none is
+// awaited is ignored, and a repeated offer draws its answer again at most
+// once per resend interval; both are accepted silently. An application
+// record that opens when an in-band rekey is due starts it, and the output that
+// delivers the record holds the offer, or, where that attempt ends at once, as
+// one whose offer's keys cannot be drawn or whose signer fails does, the end of
+// that attempt, and neither where no epoch or attempt number is left for it.
+// That Receive waits for the signer of the offer, without the Driver's lock,
+// and returns the record only when the signer has returned: with a signer that
+// takes long, as one that asks a key service can, the goroutine that receives
+// is held up for that long, while calls on other goroutines go on. Where a
+// StartRekey, or a Tick at the attempt's deadline, on another goroutine ends
+// the attempt meanwhile, the output holds neither the offer nor that end and
+// still delivers the record: that Tick reports the end of the attempt in its
+// own output, and StartRekey reports none. The signer's context ends at most
+// RekeyTimeout from the start of the step, which bounds the signer's call
+// where the signer heeds its context, and nothing else: the draw of the
+// offer's keys, which does not take the context, comes before the signer,
+// and the Error method of an error the signer returns is called after it. If
+// the signer panics, the panic ends the Receive: the record has taken its
+// place in the replay window, its plaintext is not returned, and it does not
+// open again. An output that already has an event when the record has
+// opened starts no rekey: one that came due while such an output was made, as a
+// Seal on another goroutine can make one, starts at the next Tick, which Wake
+// says is due, or at the Receive of an application record that comes before it.
+//
 // The error result is for a Driver that cannot be used: ErrClosed after
 // Zero, ErrRebuildRequired after a DriverRebuildRequired event, and an error
-// wrapping ake.ErrUsage on a nil Driver. The output is then empty.
+// wrapping ake.ErrUsage on a nil Driver. The output is then empty, also for
+// a Driver that became unusable while this call had an in-band frame's
+// message signed or verified, with one exception: when it became unusable
+// while the call had an offer signed after an application record opened,
+// the output still delivers that record, without the offer.
 func (d *Driver) Receive(now time.Time, record []byte) (DriverOutput, error) {
+	out, err := d.receiveStep(now, record)
+	if err != nil {
+		return out, err
+	}
+	// The signer runs without mu, and what it signed is installed after the
+	// step's reservation is checked again. An output that waits for an
+	// answer's signature holds nothing else, and one that waits for an
+	// offer's holds the record that made the rekey due.
+	err = d.completeStep(&out)
+	return out, err
+}
+
+// receiveStep is Receive up to the signer of an in-band message: everything
+// Receive does but the signature of an offer that an application record made
+// due, or of the answer to an offer, which the output then waits for
+// (DriverOutput.job). The caller has it signed and finishes the step
+// (finishStep), or abandons it (abandonStep). A Link, which owns the Driver,
+// calls it holding its lock, and releases that lock around the signer alone.
+func (d *Driver) receiveStep(now time.Time, record []byte) (DriverOutput, error) {
 	if err := d.usable(); err != nil {
 		return DriverOutput{}, err
 	}
@@ -830,16 +1133,23 @@ func (d *Driver) Receive(now time.Time, record []byte) (DriverOutput, error) {
 	if err := d.usable(); err != nil {
 		return DriverOutput{}, err
 	}
+	d.startSchedule(now)
 	var out DriverOutput
 	if len(record) == 0 {
 		out.Dropped = fmt.Errorf("%w: empty frame", ErrMalformed)
 		return out, nil
 	}
-	switch record[0] {
-	case frameRecord:
-	case frameControl:
+	switch kind := record[0]; {
+	case kind == frameRecord:
+	case d.receiveOnly.Load():
+		// A Driver of a replaced channel takes records only (retire).
+		out.Dropped = errReceiveOnly
+		return out, nil
+	case kind == frameControl:
 		out.Dropped = d.controlIn(now, record, &out)
 		return out, nil
+	case d.inband && (kind == frameInbandOffer || kind == frameInbandAnswer):
+		return d.inbandIn(now, record)
 	default:
 		out.Dropped = fmt.Errorf("%w: unknown frame kind", ErrMalformed)
 		return out, nil
@@ -882,6 +1192,7 @@ func (d *Driver) Receive(now time.Time, record []byte) (DriverOutput, error) {
 				break
 			}
 			d.appOpened++
+			d.countTraffic()
 			out.Plaintext, out.Delivered = payload, true
 		case kind == driverEpoch:
 			d.lossReport(payload, &out)
@@ -894,9 +1205,40 @@ func (d *Driver) Receive(now time.Time, record []byte) (DriverOutput, error) {
 	// Decided after the record was read: an opener that arrives late states
 	// the count, and the same output must not also call it unknown.
 	d.lossUnknown(now, &out)
+	if d.receiveOnly.Load() {
+		// No follow, no activation and no rekey on a replaced channel: the
+		// record is opened, counted and delivered, and that is all.
+		return out, nil
+	}
 	d.afterOpen(now, &out)
+	if driverAfterOpen != nil {
+		driverAfterOpen(d)
+	}
+	// An application record that opened starts an in-band rekey that is
+	// due; this output carries the offer, or the end of an attempt that ends
+	// in this step, and neither where a StartRekey or a Tick ends the attempt
+	// while the signer runs without mu (Receive). An output that reports an
+	// event starts none: it has one event, and the end of an attempt whose
+	// offer failed would take the place of the completion it reports, where a
+	// Seal on another goroutine made the next rekey due right after it. That
+	// rekey is left to the next Tick, which Wake says is due, or to the
+	// Receive of an application record that comes before it.
+	if out.Delivered && out.Event == DriverNoEvent {
+		if _, err := d.startDue(now, &out); err != nil {
+			// The record has opened and is counted: it is delivered beside
+			// the error, without an offer.
+			return out, err
+		}
+	}
 	return out, nil
 }
+
+// driverAfterOpen, when it is set, runs in receiveStep, which holds mu,
+// after a record that opened has been taken, the completion of a rekey
+// included, and before the Driver looks whether an in-band rekey is due.
+// Nothing sets it outside this package's tests, which use it to seal at
+// that moment, as a Seal on another goroutine can.
+var driverAfterOpen func(d *Driver)
 
 // controlIn handles a control frame and returns why it was dropped, if it
 // was. A control frame is not sealed and anyone on the path can send one:
@@ -932,22 +1274,39 @@ func (d *Driver) controlIn(now time.Time, frame []byte, out *DriverOutput) error
 // accepted or kept, and the Channel's error for one that can never apply.
 // The caller holds mu.
 func (d *Driver) offer(now time.Time, confirmation RekeyConfirmation, out *DriverOutput) error {
-	reply, err := d.ch.AcceptRekeyConfirmation(confirmation)
+	reply, inband, err := d.ch.acceptRekeyConfirmation(confirmation)
 	switch {
 	case err == nil:
 		// The initiator repeats its confirmation until the reply reaches
 		// it, and anyone who saw the confirmation can repeat it too. A
 		// repeat of the one already answered draws the reply at most once
 		// per resend interval.
-		repeat := d.committed && d.replied == confirmation
-		d.committed = true
-		d.candidateDeadline = time.Time{}
 		if d.keptLive && d.kept == confirmation {
 			d.keptLive = false
 		}
-		if repeat && now.Before(d.lastReply.Add(d.resend)) {
+		if d.committed && d.replied == confirmation {
+			// A repeat changes nothing but, at most once a resend interval,
+			// sends the stored reply again.
+			if now.Before(d.lastReply.Add(d.resend)) {
+				return nil
+			}
+			d.lastReply = now
+			out.Send = append(out.Send, controlFrame(controlReply, reply))
 			return nil
 		}
+		d.committed = true
+		if !d.inband {
+			d.clearCandidateTimer()
+		}
+		// With in-band rekeys the candidate timer goes on beside the
+		// commitment, for a candidate it keeps, and DiscardRekeyCandidates
+		// keeps the commitment. Whether the commitment is in-band is what
+		// the Channel matched the confirmation to: a handshake candidate's
+		// root gives the tags of every attempt number, so the confirmation's
+		// epoch and attempt number do not tell the two kinds apart, and the
+		// Channel can hold the candidate of an answer before this Driver has
+		// taken that answer (finishStep).
+		d.commitmentInband = inband
 		d.replied, d.lastReply = confirmation, now
 		out.Send = append(out.Send, controlFrame(controlReply, reply))
 		return nil
@@ -1050,7 +1409,7 @@ func (d *Driver) afterOpen(now time.Time, out *DriverOutput) {
 			d.phase = driverIdle
 			clear(d.first)
 			d.first = nil
-			out.Event = DriverRekeyCompleted
+			d.rekeyCompleted(now, d.attemptInband, out)
 		}
 		return
 	}
@@ -1062,11 +1421,15 @@ func (d *Driver) afterOpen(now time.Time, out *DriverOutput) {
 	}
 	d.committed = false
 	d.keptLive = false
-	d.candidateDeadline = time.Time{}
+	d.clearCandidateTimer()
 	d.firstUntil = now.Add(d.timeout)
 	d.firstResent = now
 	out.Send = append(out.Send, append([]byte(nil), d.first...))
-	out.Event = DriverRekeyCompleted
+	inband := d.commitmentInband
+	// The candidates are destroyed with the transition, the in-band one
+	// among them.
+	d.commitmentInband, d.answerWithheld = false, false
+	d.rekeyCompleted(now, inband, out)
 }
 
 // StartRekey starts a rekey attempt on the channel initiator from the
@@ -1074,6 +1437,14 @@ func (d *Driver) afterOpen(now time.Time, out *DriverOutput) {
 // It consumes session and returns the confirmation to send, as a control
 // frame. The attempt then proceeds through Receive and Tick and ends in
 // DriverRekeyCompleted, DriverRekeyAborted or DriverRebuildRequired.
+//
+// An in-band attempt that has not activated does not stand in the way: it is
+// withdrawn, as AbortRekey withdraws one, and this attempt takes its place.
+// An in-band attempt that has staged its transition, or stages it while the
+// call runs, is withdrawn before the handshake is staged, and stays
+// withdrawn if the call then fails; one that is waiting for its answer is
+// otherwise withdrawn only when the call succeeds. The withdrawn attempt is
+// not reported, and it does not count as aborted.
 //
 // It returns ErrRekeyState while an attempt is in progress or the previous
 // rekey has not completed in both directions, and otherwise what
@@ -1090,12 +1461,33 @@ func (d *Driver) StartRekey(now time.Time, session *ake.Session) (DriverOutput, 
 	if err := d.usable(); err != nil {
 		return DriverOutput{}, err
 	}
-	if d.phase != driverIdle {
+	d.startSchedule(now)
+	switch {
+	case d.phase == driverIdle:
+	case d.attemptInband && d.phase == driverAwaitingAnswer:
+		// A successful StageRekey releases the offer, or the reservation of
+		// an offer still being signed, whose call then finds it withdrawn.
+	case d.attemptInband && d.phase == driverAwaitingReply:
+		// The staged transition is withdrawn first: StageRekey refuses to
+		// stage over it.
+		_ = d.ch.AbortRekey()
+		d.withdrawInband()
+	default:
 		return DriverOutput{}, ErrRekeyState
 	}
 	confirmation, err := d.ch.StageRekey(session)
+	if errors.Is(err, ErrRekeyState) && d.phase == driverAwaitingAnswer && d.op != nil {
+		// The answer's step, which runs without mu, staged its transition
+		// meanwhile. It is withdrawn as above, and that step finds no offer.
+		_ = d.ch.AbortRekey()
+		d.withdrawInband()
+		confirmation, err = d.ch.StageRekey(session)
+	}
 	if err != nil {
 		return DriverOutput{}, err
+	}
+	if d.phase != driverIdle {
+		d.withdrawInband()
 	}
 	var out DriverOutput
 	d.phase = driverAwaitingReply
@@ -1125,15 +1517,18 @@ func (d *Driver) AddHandshake(now time.Time, session *ake.Session) (DriverOutput
 	if err := d.usable(); err != nil {
 		return DriverOutput{}, err
 	}
+	d.startSchedule(now)
 	if err := d.ch.AddRekeyCandidate(session); err != nil {
 		return DriverOutput{}, err
 	}
 	var out DriverOutput
 	// Each handshake restarts the deadline, so that a late one does not
 	// destroy the candidate of an attempt that has only just begun. Only the
-	// peer can extend it: a handshake reaches here authenticated.
-	if !d.committed {
-		d.candidateDeadline = now.Add(d.timeout)
+	// peer can extend it: a handshake reaches here authenticated. With
+	// in-band rekeys the timer also runs beside a commitment, and the
+	// responder's DiscardRekeyCandidates then keeps the commitment.
+	if !d.committed || d.inband {
+		d.setCandidateTimer(now.Add(d.timeout))
 	}
 	if d.keptLive {
 		// A kept value that can never apply is discarded by offer; there is
@@ -1145,12 +1540,33 @@ func (d *Driver) AddHandshake(now time.Time, session *ake.Session) (DriverOutput
 
 // Tick runs the timers. Call it when the time that Wake reports has come;
 // calling it at other times is harmless. The output holds any
-// retransmissions that are due.
+// retransmissions that are due. On a Driver that runs in-band rekeys, the
+// initiator's Tick also starts an in-band rekey that is due, and the output
+// then holds the offer, or the end of that attempt where it ends in the same
+// step, and neither where a StartRekey or another Tick ends the attempt
+// while this call waits for the signer (Receive); one that finds an in-band
+// rekey not due because no application record has passed moves the check
+// one RekeyInterval on and sends nothing.
 //
 // It returns ErrClosed after Zero, ErrRebuildRequired after a
 // DriverRebuildRequired event, and an error wrapping ake.ErrUsage on a nil
-// Driver.
+// Driver, with an empty output; also when the Driver became unusable while
+// the call had an offer signed.
 func (d *Driver) Tick(now time.Time) (DriverOutput, error) {
+	out, err := d.tickStep(now)
+	if err != nil {
+		return DriverOutput{}, err
+	}
+	// The signer runs without mu (Receive).
+	if err := d.completeStep(&out); err != nil {
+		return DriverOutput{}, err
+	}
+	return out, nil
+}
+
+// tickStep is Tick up to the signer of an in-band offer that is due, which
+// the output then waits for (DriverOutput.job), as receiveStep is Receive.
+func (d *Driver) tickStep(now time.Time) (DriverOutput, error) {
 	if err := d.usable(); err != nil {
 		return DriverOutput{}, err
 	}
@@ -1161,14 +1577,45 @@ func (d *Driver) Tick(now time.Time) (DriverOutput, error) {
 	if err := d.usable(); err != nil {
 		return DriverOutput{}, err
 	}
+	if d.receiveOnly.Load() {
+		// A Driver of a replaced channel has no timers (retire).
+		return DriverOutput{}, nil
+	}
 	var out DriverOutput
+	if d.op != nil && !d.op.expired && !now.Before(d.op.deadline) {
+		// The in-band step running without mu has reached its timeout: its
+		// signer's context ends, and the step is expired (inbandOp says
+		// what becomes of its result). This happens once per step.
+		d.expireOp()
+		if !d.initiator {
+			// The responder's step may never return, and its reservation
+			// holds next-epoch keys: the candidate timer runs out at the
+			// step's deadline, so that this Tick destroys the reservation
+			// and the candidates no confirmation has named, unless a
+			// handshake candidate's deadline is later, which then stays.
+			d.keepCandidatesUntil(d.op.deadline)
+		}
+	}
+	d.startSchedule(now)
 	if d.initiator {
 		switch d.phase {
+		case driverAwaitingAnswer:
+			if !now.Before(d.deadline) {
+				// The Channel releases the offer, or the reservation of one
+				// still being signed. A refusal means the step running without
+				// mu has already released it; the attempt ends either way.
+				_ = d.ch.AbortRekey()
+				if d.attemptAborted(now, &out) {
+					return out, nil
+				}
+			} else if d.offerFrame != nil && !now.Before(d.nextResend) {
+				d.nextResend = now.Add(d.resend)
+				out.Send = append(out.Send, append([]byte(nil), d.offerFrame...))
+			}
 		case driverAwaitingReply:
 			if !now.Before(d.deadline) {
-				if err := d.ch.AbortRekey(); err == nil {
-					d.phase = driverIdle
-					out.Event = DriverRekeyAborted
+				if err := d.ch.AbortRekey(); err == nil && d.attemptAborted(now, &out) {
+					return out, nil
 				}
 			} else if !now.Before(d.nextResend) {
 				d.nextResend = now.Add(d.resend)
@@ -1176,31 +1623,66 @@ func (d *Driver) Tick(now time.Time) (DriverOutput, error) {
 			}
 		case driverAwaitingFollow:
 			if !now.Before(d.deadline) {
-				// A terminal transition is ordered with every seal. A seal
-				// already holding sealMu finishes before this event; one that
-				// was waiting observes failed in its second usability check.
-				d.sealMu.Lock()
-				d.failed.Store(true)
-				d.sealMu.Unlock()
+				d.fail()
 				out.Event = DriverRebuildRequired
+				if d.attemptInband {
+					out.inband = driverInbandFollowTimeout
+				}
 				return out, nil
 			}
 			if !now.Before(d.nextResend) {
 				d.nextResend = now.Add(d.resend)
 				out.Send = append(out.Send, append([]byte(nil), d.first...))
 			}
+		case driverIdle:
+			started, err := d.startDue(now, &out)
+			if err != nil {
+				return DriverOutput{}, err
+			}
+			if !started {
+				d.idleCheck(now)
+			}
 		}
 	} else {
-		if !d.committed && !d.candidateDeadline.IsZero() && !now.Before(d.candidateDeadline) {
+		if d.candidateArmed && !now.Before(d.candidateDeadline) && (!d.committed || d.inband) && (d.op == nil || d.op.expired) {
 			// Candidates no confirmation has named: their keys do not stay
 			// in memory. A refusal means there was nothing left to destroy.
-			_ = d.ch.AbortRekey()
-			d.candidateDeadline = time.Time{}
+			// With in-band rekeys the timer also runs beside a commitment,
+			// and DiscardRekeyCandidates keeps the commitment, where
+			// AbortRekey would refuse to destroy anything. While an answer is
+			// made without mu the timer waits: the candidate that answer
+			// installs is not to be destroyed under it, and the answer sets
+			// the timer again. The Tick that expires that step sets the
+			// timer at the step's deadline, unless it is later already, and
+			// from then on the timer runs, so that a step that never returns
+			// does not keep keys in memory; DiscardRekeyCandidates also ends
+			// its reservation.
+			if d.inband {
+				_ = d.ch.DiscardRekeyCandidates()
+				d.answerWithheld = false
+			} else {
+				_ = d.ch.AbortRekey()
+			}
+			d.clearCandidateTimer()
 		}
 		d.expireFirst(now)
 	}
 	d.lossUnknown(now, &out)
 	return out, nil
+}
+
+// fail makes the Driver unusable, after DriverRebuildRequired. A terminal
+// transition is ordered with every seal: a seal already holding sealMu
+// finishes before it, and one that was waiting observes failed in its
+// second usability check. The in-band signer's contexts end. The caller
+// holds mu.
+func (d *Driver) fail() {
+	d.sealMu.Lock()
+	d.failed.Store(true)
+	d.sealMu.Unlock()
+	if d.cancel != nil {
+		d.cancel()
+	}
 }
 
 // Wake returns when Tick is next due, or the zero time when no timer is
@@ -1210,6 +1692,20 @@ func (d *Driver) Tick(now time.Time) (DriverOutput, error) {
 // Tick is due now. Calling Tick earlier or more often is harmless. Wake is
 // the zero time on a nil Driver, after Zero and after a
 // DriverRebuildRequired event.
+//
+// The timers are counted from the times the Driver was given, whatever
+// they are: a simulated clock that runs before the zero time gets timers
+// before it. A timer that is due at the zero time itself is reported as the
+// earliest time after it, one nanosecond later, since the zero time means
+// no timer; the Tick at that time, or any later one, finds it due.
+//
+// The initiator of a Driver that runs in-band rekeys always has a timer
+// while it is idle, for the next check of the schedule, until the attempt
+// numbers are used up: until a call has given it the time, that check is
+// due at once, and Wake reports the earliest time after the zero time. A
+// Seal that brings the application records to RekeyAfterRecords moves that
+// check to the earliest time the schedule allows, which is the present
+// unless an in-band attempt aborted less than one RekeyInterval ago.
 func (d *Driver) Wake() time.Time {
 	if d == nil || d.driverState == nil || d.closed.Load() || d.failed.Load() {
 		return time.Time{}
@@ -1220,37 +1716,63 @@ func (d *Driver) Wake() time.Time {
 }
 
 // wake returns the earliest time at which Tick has something to do, or the
-// zero time. The caller holds mu.
+// zero time when it has no timer. A timer that is due at the zero time
+// itself, which a simulated clock can give, is reported as driverDueAtOnce,
+// the earliest time after it: the zero time is kept for no timer. The
+// caller holds mu.
 func (d *Driver) wake() time.Time {
 	var next time.Time
-	earliest := func(t time.Time) {
-		if next.IsZero() || t.Before(next) {
-			next = t
+	timed := false
+	d.timers(func(t time.Time) {
+		if !timed || t.Before(next) {
+			next, timed = t, true
 		}
+	})
+	if timed && next.IsZero() {
+		return driverDueAtOnce
 	}
+	return next
+}
+
+// timers passes to earliest the time of every timer the Driver has, whatever
+// time that is. The caller holds mu.
+func (d *Driver) timers(earliest func(time.Time)) {
 	if d.openerPending && !d.unknownRaised {
 		earliest(d.openerDeadline)
 	}
+	if d.op != nil && !d.op.expired {
+		// An expired step has no timer left: only its return ends it.
+		earliest(d.op.deadline)
+	}
 	if d.initiator {
-		if d.phase != driverIdle {
+		switch {
+		case d.phase == driverAwaitingAnswer:
+			// Nothing is resent before the offer is signed.
+			earliest(d.deadline)
+			if d.offerFrame != nil {
+				earliest(d.nextResend)
+			}
+		case d.phase != driverIdle:
 			earliest(d.deadline)
 			earliest(d.nextResend)
+		default:
+			d.scheduleWake(earliest)
 		}
-		return next
+		return
 	}
-	if !d.committed && !d.candidateDeadline.IsZero() {
+	if d.candidateArmed && (!d.committed || d.inband) && (d.op == nil || d.op.expired) {
 		earliest(d.candidateDeadline)
 	}
 	if d.first != nil {
 		earliest(d.firstUntil)
 	}
-	return next
 }
 
 // Rekeying reports whether a rekey is in progress at this endpoint: on the
-// initiator from StartRekey until the attempt completes or is aborted, on the
-// responder while it is committed to an attempt it has not yet followed. It
-// is false after Zero and after a DriverRebuildRequired event.
+// initiator from StartRekey, or from the start of an in-band attempt, until
+// the attempt completes or is aborted, on the responder while it is
+// committed to an attempt it has not yet followed. It is false after Zero
+// and after a DriverRebuildRequired event.
 func (d *Driver) Rekeying() bool {
 	if d == nil || d.driverState == nil || d.closed.Load() || d.failed.Load() {
 		return false
@@ -1297,6 +1819,11 @@ func (d *Driver) Zero() {
 		return
 	}
 	d.closed.Store(true)
+	if d.cancel != nil {
+		// Before mu: an in-band signer that a call is waiting for, without
+		// mu, stops at once.
+		d.cancel()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.sealMu.Lock()
@@ -1304,6 +1831,7 @@ func (d *Driver) Zero() {
 	d.ch.Zero()
 	clear(d.first)
 	d.first = nil
+	d.offerFrame = nil
 	d.keptLive = false
 	d.kept = RekeyConfirmation{}
 	d.replied = RekeyConfirmation{}

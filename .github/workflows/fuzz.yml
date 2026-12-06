@@ -73,6 +73,9 @@ jobs:
             target: FuzzDriverHostilePeer
             corpus: record/testdata/fuzz
           - package: ./record
+            target: FuzzDriverInbandFrames
+            corpus: record/testdata/fuzz
+          - package: ./record
             target: FuzzLinkHostilePeer
             corpus: record/testdata/fuzz
     steps:

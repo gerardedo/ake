@@ -506,3 +506,19 @@ func TestLinkSeamRefusesWhatIsNotALiveSession(t *testing.T) {
 		t.Fatalf("Tag of an unconstructed Session = %v, want ErrSessionClosed", err)
 	}
 }
+
+// Package ake sets the five seams that carry the hybrid primitives of an
+// in-band rekey to package record when it is initialized.
+func TestLinkseamHybridInstalled(t *testing.T) {
+	for name, set := range map[string]bool{
+		"X25519Generate":    linkseam.X25519Generate != nil,
+		"X25519":            linkseam.X25519 != nil,
+		"X25519CheckPublic": linkseam.X25519CheckPublic != nil,
+		"KEMGenerate":       linkseam.KEMGenerate != nil,
+		"KEMEncapsulate":    linkseam.KEMEncapsulate != nil,
+	} {
+		if !set {
+			t.Errorf("linkseam.%s is not set", name)
+		}
+	}
+}

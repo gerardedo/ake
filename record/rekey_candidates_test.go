@@ -16,6 +16,7 @@ type stagedSnapshot struct {
 	receive     *receiveState
 	receiveKey  [32]byte
 	rekeySecret [32]byte
+	admitKey    [32]byte
 	peer, local RekeyConfirmation
 	committed   bool
 }
@@ -27,7 +28,7 @@ func snapshotStaged(t testing.TB, c *Channel) stagedSnapshot {
 	}
 	return stagedSnapshot{
 		send: c.pendingSend, receive: c.pendingRecv, receiveKey: c.pendingRecv.chain,
-		rekeySecret: c.pendingRekeySecret, peer: c.peerConfirmation, local: c.localConfirmation,
+		rekeySecret: c.pendingRekeySecret, admitKey: c.pendingAdmitKey, peer: c.peerConfirmation, local: c.localConfirmation,
 		committed: c.peerConfirmationVerified,
 	}
 }
@@ -53,7 +54,8 @@ func requireCandidates(t testing.TB, c *Channel, want ...*rekeyCandidate) {
 		if c.candidates[i] != candidate {
 			t.Fatalf("candidate %d was displaced", i)
 		}
-		if candidate.root == ([32]byte{}) || candidate.send == ([32]byte{}) || candidate.receive == ([32]byte{}) || candidate.rekeySecret == ([32]byte{}) {
+		if candidate.root == ([32]byte{}) || candidate.send == ([32]byte{}) || candidate.receive == ([32]byte{}) || candidate.rekeySecret == ([32]byte{}) ||
+			candidate.admitKey == ([32]byte{}) {
 			t.Fatalf("candidate %d lost its secrets", i)
 		}
 	}

@@ -139,16 +139,17 @@ func TestRecordSourceUsesNoCryptoHMACOrHKDF(t *testing.T) {
 	}
 }
 
-// The same-callee public pass clears the expansion's own frames. These seven
+// The same-callee public pass clears the expansion's own frames. These nine
 // calls in its callers repeat the last derivation under a public zero root
 // through each outer frame that handles an epoch root: in newFromRoot, the
-// first rekey secret and the chains; in stageRekey, the responder's chains
-// and the initiator's confirmation; in AcceptRekeyConfirmation, the expected
-// confirmation of an unmatched value and the reply; and in
-// newSaltedChannel, the salted root. The dead-stack survey measures why they
-// exist, all but the unmatched value's, which no scan reaches and which is
-// kept as the twin of the reply's; this source check prevents a cleanup
-// from silently removing one.
+// first rekey secret, the admission key and the chains; in stageRekey, the
+// admission key, the responder's chains and the initiator's confirmation; in
+// AcceptRekeyConfirmation, the expected confirmation of an unmatched value
+// and the reply; and in newSaltedChannel, the salted root. The dead-stack
+// survey measures why they exist, all but the unmatched value's, which no
+// scan reaches and which is kept as the twin of the reply's, and the
+// admission key's two, kept as the twins of the derivations beside them;
+// this source check prevents a cleanup from silently removing one.
 func TestExpansionCallersKeepTheirPublicOverwrite(t *testing.T) {
 	tests := []struct {
 		file  string
@@ -156,6 +157,7 @@ func TestExpansionCallersKeepTheirPublicOverwrite(t *testing.T) {
 		count int
 	}{
 		{"record.go", "deriveInitialRekeySecret(&zeroRoot", 1},
+		{"record.go", "deriveAdmitKey(&zeroRoot", 2},
 		{"record.go", "deriveChains(&zeroRoot", 2},
 		{"record.go", "deriveRekeyConfirmation(&zeroRoot", 3},
 		{"link_root.go", "hkdfSHA384(&zero", 1},

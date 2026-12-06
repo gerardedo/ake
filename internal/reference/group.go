@@ -110,8 +110,8 @@ func (p *Party) clearPending() {
 	p.pendingKeyID, p.pendingKey = "", nil
 }
 
-// setInitialKey installs the eternal recovery key (deterministic from the
-// cluster secret; identical on every member).
+// setInitialKey installs the eternal recovery key (derived once from the
+// cluster secret by NewCluster; identical on every member).
 func (p *Party) setInitialKey(id string, key []byte) {
 	if p.initialKey != nil {
 		zeroBytes(p.initialKey)
@@ -120,20 +120,20 @@ func (p *Party) setInitialKey(id string, key []byte) {
 	p.initialKey = append([]byte(nil), key...)
 }
 
-// GroupSealFallback seals under the eternal initial key, which is derived
-// from the cluster secret and shared by everyone who ever held it. It is
-// the trust-root-level recovery channel: a member that has fallen behind
+// GroupSealFallback seals under the eternal initial key, which NewCluster
+// derives once from the cluster secret and Join hands to every member. It
+// is the trust-root-level recovery channel: a member that has fallen behind
 // the current epoch can always read it, so it is used to signal "the epoch
 // advanced, recover now", not to carry roster-confidential data.
 //
-// Because possession of the cluster secret is what defines membership in
-// this model, anyone who ever joined — including a member that has since
-// left the active roster — can read and produce fallback traffic. Do NOT
-// put anything here that must stay confidential from former members;
+// Because Join gives every member a copy of this key and Leave cannot take
+// it back, anyone who ever joined — including a member that has since left
+// the active roster — can read and produce fallback traffic. Do NOT put
+// anything here that must stay confidential from former members;
 // confidentiality from former members applies only to traffic sealed under a
 // committed rotating epoch they do not hold (see Cluster). Old-epoch traffic
 // from an unfenced straggler remains exposed to them, and true revocation
-// requires rotating the cluster secret itself.
+// requires replacing the initial key itself.
 //
 // NONCE BUDGET: the initial key is never rotated, so even under the per-sender
 // subkey derivation below, a single sender's random-96-bit-nonce budget spans

@@ -118,6 +118,29 @@ separation, and \cref{lem:link-consistent} the adoption-consistency clause. Comp
 not convert a state premise into a cryptographic advantage.
 \end{proof}
 
+\paragraph{In-band rekeys.}
+A rekey of \cref{thm:end-to-end} may be the in-band rekey of \cref{sec:inband}, for endpoints
+constructed with a signer. Its premises are then added to the list of the theorem:
+$\mathsf{KSTATE}^{ib}$; the model of \cref{def:inband-kdf}, in which the in-band derivation is a
+second random oracle, with ML-KEM security or SDH-X25519 for the rekey input; and, for a claim that
+rests on who made an offer or an answer, component EUF-CMA under the two in-band labels with the
+signer-clean condition of \cref{thm:inband}. The theorem's experiment is then the model of
+\cref{def:rom} with that second oracle, and every sum over anchors, families and routes is taken in
+it. Items (i)--(iv) hold with the anchor populations read as in \cref{thm:inband} (i). A line of the
+no-rollback ledger below whose continuation has an exchange family as its fresh source contains
+$\varepsilon_{\mathrm{ib}}(s,\rho)$ in place of that source's reserved-export bridge, and a claim
+that uses the origin of an in-band message adds $B_{\mathrm{ibo}}$ for each selected acceptance and,
+for the partner-life conclusion, $\varepsilon_{\mathrm{cid}}$. A line that counts the exchange
+families from the slots of the Channel's two lives alone also pays $\varepsilon_{\mathrm{cid}}$ and
+needs the hypotheses of \cref{lem:admit-sep} (iv); without them the caps of \cref{sec:inband} count
+the slots of every life with the Channel's binding and identifier. The bound of
+\cref{rem:inband-concrete} belongs to another experiment and enters no ledger. The four reveal cases
+of \cref{sec:inband} are stated separately there and are not merged into one freshness predicate. A
+Link with a signer also delivers application data from a channel it replaced and keeps for
+receiving; items (i) and (ii) hold for such a record as a record of that channel's own life, with
+that life's reveals. \Cref{prop:inband-bounds} is a statement about bounds on blocking and adds no
+completion claim to item (vi) or to any other.
+
 \subsection{Consolidated loss ledgers}
 
 The claims of \cref{thm:end-to-end} are stated in two experiments, so their
@@ -243,6 +266,16 @@ selected steps by the advantages of the interfaces they name \\
 \end{tabular}
 \end{center}
 
+The in-band rekey of \cref{sec:inband} is argued by a rekey-input hybrid on either route in one
+random-oracle model, a signed-content origin lemma, $\mathsf{KSTATE}^{ib}$ and the bounds of
+\cref{prop:inband-bounds}. Its executable evidence is the record KAT of two exchanges, the component
+conformance check of their signatures, and tests of the in-band calls, of the Driver's schedule and
+limits and of the Link's escalation and key age limit. Four CryptoVerif games check selected steps
+of the argument, as stated below, and one structural ProVerif model, \texttt{inband.pv}, keeps the
+four cases of a reveal apart in its ideal symbolic setting; no TLA+ model contains the exchange. The
+second random oracle and the refinement of the implementation remain; so does
+\cref{ass:inband-extract} for the separate reading of the ML-KEM route without that oracle.
+
 The symbolic models establish their stated structural or bounded claims under
 the modeling choices in the repository's ProVerif README. They do not establish
 the concrete HMAC, HKDF or AES bounds. Tests establish executions and catch
@@ -286,6 +319,23 @@ instance, rekey-confirmation origin, later core-Session
 record privacy and origin, and selected post-quantum Link-root and salt
 continuations including restored responder lives.
 
+Four games concern the in-band rekey of \cref{sec:inband}. Two check \cref{lem:inband-input}, one
+for each route, in the model of \cref{def:inband-kdf}: with one offer slot, its answer slots and one
+completion, the two slots of a family derive one input, and that input is secret at either slot. The
+$I_K$ game assumes ML-KEM IND-CCA with many challenge encapsulations and gives the X25519 scalars
+out; the $I_X$ game gives the ML-KEM seed and coins out and uses the prime-order Gap-DH interface.
+Both take the transcript hash as an injective constructor and ML-KEM as perfectly correct, so
+neither bound has $\varepsilon_{\mathrm{hash}}$ or $\delta_1$. Both return the output of the
+auxiliary derivation to the adversary and prove nothing about it. A third game checks
+\cref{lem:admit-sep} (i) and (ii) for the expansions of one root: the chain seeds, the initial
+carried secret, the admission key and the identifier are each secret beside the other four and the
+confirmation values. A fourth checks \cref{lem:inband-origin} through each signature component, with
+a signing oracle for offer inputs, answer inputs and inputs of every other format. None of the four
+contains the state of a Channel or an oracle that reveals a pending value at the adversary's choice,
+and none establishes $\mathsf{KSTATE}^{ib}$: the two games on the rekey input impose its item (vi)
+by their oracle structure and give out, by their construction, the pending values that their route
+leaves to the adversary. None attributes a signature to an honest Channel life.
+
 A separate bit game compares the actual selected Link base with one
 independent replacement at an initiating holder and two receiver lives
 decapsulating its exact replay. It exposes the early tag prefix, the real
@@ -317,63 +367,52 @@ post-quantum family and bounded observations. They do not provide the adaptive
 five-route, arbitrary-fork and arbitrary-disclosure interface of
 \cref{def:rb}.
 
-Some of those interfaces are stronger than the premises of this note. The authentication game uses separate standard EUF-CMA interfaces for the ML-DSA and Ed25519 routes (\cref{lem:hybrid-euf}) and charges SHA-512 collision resistance before its injective representative constructor. The classical-route and
-$C_4$ games take SDH-X25519 (\cref{ass:sdh}) through prime-order Gap-DH,
-which is stronger on curve inputs, says nothing of twist inputs and models one independent DH endpoint pair. The $PQ$ game
-takes DPRF-SHA384 (\cref{ass:dprf}), EXPAND and HASH as one PRF keyed by the
-KEM secret over the four DH blocks and $Info$; that composed PRF follows from
-the hops of the proof of \cref{lem:pq-route-std} together with HASH for
-distinct DH blocks of equal compression and equal $Info$, and is not a
-CryptoVerif library assumption. In the post-quantum run that PRF, its HASH
-part included, is assumed against a quantum adversary throughout, where
-\cref{cor:hndl} charges HASH in its classical phase. A separate modular game
-checks selected derived-key privacy through DPRF-1, DPRF-2 and ordinary
-EXPAND. A repeated-query, multi-user game derives the aggregate interface
-used by the post-quantum route and selected restored-Link game from that
-sequence against an explicit consistent ideal random-function table. A
-bounded bridge connects the sequence to one real post-quantum first-record
-path, including ML-KEM, the transcript, directional expansion and one
-opening oracle. CryptoVerif does not import the interface game as a lemma into
-the route or Link game; their cross-game connection is the exact key, input
-and output mapping at the aggregate interface. The single-key KDF advantage
-with $q$ queries that the route and Link games charge is instantiated, as a
-handwritten step, by the interface game's bound with one user and $q$
-queries, where $q$ is one more than the number of decryptions per key in the
-route game and $q=1$ in the Link game. The composed bound therefore carries a
-public-DH compression collision term for each key, which the handwritten
-$B_{PQ}^{C}$ does not need, because its selective hops never separate
-distinct DH blocks of equal compression and equal $Info$. Likewise, the
-post-quantum runs of the interface and bridge games assume DPRF-1, DPRF-2,
-EXPAND and the public-DH compression collision interface, and that of the
-selected restored-Link game assumes the aggregate PRF, against a quantum
-adversary throughout, where \cref{cor:hndl} charges HASH only in its
-classical phase. The modular, interface and
-bridge games charge collision resistance of the public-DH compression, the
-rekey games take HASH as a collision statement on HMAC under the adversary's
-input, and the authentication games charge SHA-512 collision resistance before
-the representative constructor; the remaining framed hash inputs are injective
-constructors. Five checked consumers use a one-point interface for the
-48-byte PRK extracted from a uniform hidden 32-byte root: the old-input and
-fresh-input rekey routes, rekey confirmation, a restored-Link route and Link
-salt trials.
-The Extract equivalence uses the two fixed points of \cref{lem:extract32}
-and makes one PRK available to every call for a given root. Its producer
-and consumers share the real and ideal oracle bodies. The bound charges
-the fixed inner compression and DPRF-2 with the root population and
-reduction time for each application. The two rekey-route games apply this switch to the
-new epoch root. The confirmation game retains its separate MAC premise.
-The two Link games also apply the switch under the salted channel roots
-after expanding the base on distinct framed salts. Subsequent expansion
-under each PRK has its own charge. The replay and restored-fork games stop at
-abstract observations of the Link base, while the chaining-value KDF
-equivalence and its direct consumer start from a uniform secret; those games do
-not apply the zero-salt Extract interface. Each route game fixes one route and the
-confirmation game one session; none sums the routes as \cref{lem:key} does,
-and none models store linearizability, physical erasure, the full Envelope
-secrecy/confirmation experiment, the Channel state machine, the Driver, the
-complete Link transition system, byte-level framing or the Go implementation.
-The mixed-mode, later-Session and selected-Link games establish only their
-stated narrow properties.
+Some of those interfaces are stronger than the premises of this note. The authentication game uses
+separate standard EUF-CMA interfaces for the ML-DSA and Ed25519 routes (\cref{lem:hybrid-euf}) and
+charges SHA-512 collision resistance before its injective representative constructor. The
+classical-route and $C_4$ games take SDH-X25519 (\cref{ass:sdh}) through prime-order Gap-DH, which
+is stronger on curve inputs, says nothing of twist inputs and models one independent DH endpoint
+pair. The $PQ$ game takes DPRF-SHA384 (\cref{ass:dprf}), EXPAND and HASH as one PRF keyed by the KEM
+secret over the four DH blocks and $Info$; that composed PRF follows from the hops of the proof of
+\cref{lem:pq-route-std} together with HASH for distinct DH blocks of equal compression and equal
+$Info$, and is not a CryptoVerif library assumption. In the post-quantum run that PRF, its HASH part
+included, is assumed against a quantum adversary throughout, where \cref{cor:hndl} charges HASH in
+its classical phase. A separate modular game checks selected derived-key privacy through DPRF-1,
+DPRF-2 and ordinary EXPAND. A repeated-query, multi-user game derives the aggregate interface used
+by the post-quantum route and selected restored-Link game from that sequence against an explicit
+consistent ideal random-function table. A bounded bridge connects the sequence to one real
+post-quantum first-record path, including ML-KEM, the transcript, directional expansion and one
+opening oracle. CryptoVerif does not import the interface game as a lemma into the route or Link
+game; their cross-game connection is the exact key, input and output mapping at the aggregate
+interface. The single-key KDF advantage with $q$ queries that the route and Link games charge is
+instantiated, as a handwritten step, by the interface game's bound with one user and $q$ queries,
+where $q$ is one more than the number of decryptions per key in the route game and $q=1$ in the Link
+game. The composed bound therefore carries a public-DH compression collision term for each key,
+which the handwritten $B_{PQ}^{C}$ does not need, because its selective hops never separate distinct
+DH blocks of equal compression and equal $Info$. Likewise, the post-quantum runs of the interface
+and bridge games assume DPRF-1, DPRF-2, EXPAND and the public-DH compression collision interface,
+and that of the selected restored-Link game assumes the aggregate PRF, against a quantum adversary
+throughout, where \cref{cor:hndl} charges HASH only in its classical phase. The modular, interface
+and bridge games charge collision resistance of the public-DH compression, the rekey games take HASH
+as a collision statement on HMAC under the adversary's input, and the authentication games charge
+SHA-512 collision resistance before the representative constructor; the remaining framed hash inputs
+are injective constructors. Six checked consumers use a one-point interface for the 48-byte PRK
+extracted from a uniform hidden 32-byte root: the old-input and fresh-input rekey routes, rekey
+confirmation, the Channel roots of the in-band admission game, a restored-Link route and Link salt
+trials. The Extract equivalence uses the two fixed points of \cref{lem:extract32} and makes one PRK
+available to every call for a given root. Its producer and consumers share the real and ideal oracle
+bodies. The bound charges the fixed inner compression and DPRF-2 with the root population and
+reduction time for each application. The two rekey-route games apply this switch to the new epoch
+root. The confirmation game retains its separate MAC premise. The two Link games also apply the
+switch under the salted channel roots after expanding the base on distinct framed salts. Subsequent
+expansion under each PRK has its own charge. The replay and restored-fork games stop at abstract
+observations of the Link base, while the chaining-value KDF equivalence and its direct consumer
+start from a uniform secret; those games do not apply the zero-salt Extract interface. Each route
+game fixes one route and the confirmation game one session; none sums the routes as \cref{lem:key}
+does, and none models store linearizability, physical erasure, the full Envelope
+secrecy/confirmation experiment, the Channel state machine, the Driver, the complete Link transition
+system, byte-level framing or the Go implementation. The mixed-mode, later-Session and selected-Link
+games establish only their stated narrow properties.
 
 \subsection{Field-level implementation traceability}
 
@@ -452,6 +491,11 @@ methods in \texttt{record} & \texttt{record.pv},
 Rekey attempts, candidates, superseding, activation and abort & Section 11 &
 Channel rekey state in \texttt{record} & bounded
 \texttt{rekeyprocedure.pv}; model tests and fuzzing \\
+Admission key, channel instance identifier, in-band cores, signed inputs, transcript and rekey input
+& Section 11 & the in-band methods of the Channel in \texttt{record} and the in-band signer of
+package \texttt{ake} & record KAT of two exchanges and tests of the in-band calls; four CryptoVerif
+games on the rekey input, on the admission key and identifier and on the signed inputs; structural
+\texttt{inband.pv}; no temporal model \\
 Driver frames, retransmission, opener and loss count & Section 12 &
 \texttt{record.Driver} & lossy simulation, procedure tests and fuzzing \\
 Link exports, salted roots, tags, refusal and purpose records & Section 13 &
@@ -487,6 +531,10 @@ The following are deliberately outside the positive result:
 \item confidentiality of skipped message keys still retained for out-of-order
   delivery;
 \item self-healing before a rekey with at least one hidden input;
+\item an in-band rekey against a party that holds a Channel's state and also holds an
+  endpoint's identity key or can use its in-band signer;
+\item completion of an in-band rekey that a holder of the Channel's state blocks, beyond the
+  bounds of \cref{prop:inband-bounds};
 \item convergence of the two endpoints on one channel, under any schedule;
 \item physical erasure of Go runtime, hash, HKDF or AES key-schedule copies;
   and
@@ -512,7 +560,11 @@ compression gaps, DPRF-SHA384 and the fixed inner compression on padded
 ideal-cipher diagnostics of \cref{lem:ff-rka,lem:fixed-suffix-ic} do not
 discharge those concrete or quantum premises; the
 two-input rekey combiner rests only on the standard HMAC-PRF and SHA-384
-collision-resistance premises. The note assumes MLINK-ROOT
+collision-resistance premises. The in-band rekey input adds a second random oracle
+on both of its routes (\cref{def:inband-kdf}). The alternative reading of its ML-KEM route
+without that oracle uses \cref{ass:inband-extract}, an inner compression premise at a
+salt-dependent chaining state that neither \cref{ass:dprf} nor \cref{ass:root-inner} implies
+and for which no diagnostic is given; no result depends on it. The note assumes MLINK-ROOT
 (\cref{ass:mlink-root}) and does not derive it. For rollback,
 \cref{lem:rb-leaf} conditionally reduces each fixed leaf gap to two contextual
 core switches, which are assumed premises, and their two export hops, under

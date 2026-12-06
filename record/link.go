@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -190,10 +191,10 @@ var ErrNoChannel = errors.New("ake/record: link holds no such channel")
 // "accept it again", a later copy of it is reported as Known, and the
 // consumed result says what became of the pending session.
 // ErrAttemptPending, ErrNotSeeking, ErrStartEarly, ErrNotAdmitted,
-// ErrProbeLimited, ErrProbeSpent and ErrTagInUse match it, and so do
-// SealPurpose's refusal of a rekey record on a channel the peer started and
-// StartRekey's refusal while a rekey of the channel has not completed, which
-// matches ErrRekeyState as well.
+// ErrProbeLimited, ErrProbeSpent, ErrTagInUse and ErrKeyAge match it, and so
+// do SealPurpose's refusal of a rekey record on a channel the peer started
+// and StartRekey's refusal while a rekey of the channel has not completed,
+// which matches ErrRekeyState as well.
 var ErrLinkState = errors.New("ake/record: link refuses this step now")
 
 // linkRekeyStateError is StartRekey's refusal while a rekey of the current
@@ -259,6 +260,14 @@ var (
 	// this is a collision or a repeated handshake: StartChannel leaves the
 	// Session with the caller, and the next handshake has another tag.
 	ErrTagInUse = fmt.Errorf("%w: channel tag is zero or already in use", ErrLinkState)
+	// ErrKeyAge is the refusal of Seal and SealNumbered on a channel whose
+	// keys have reached LinkOptions.MaxKeyAge: neither a rekey that this
+	// endpoint completed nor a new channel has replaced them for that long.
+	// Nothing was sealed. The Link seeks a new channel meanwhile and raises
+	// NeedHandshake. Keep the plaintext and seal it after LinkReplaced or
+	// LinkUp, or after LinkRekeyCompleted or LinkInbandRekeyCompleted, each
+	// of which gives the channel keys of a new age.
+	ErrKeyAge = fmt.Errorf("%w: the channel's keys have reached MaxKeyAge", ErrLinkState)
 )
 
 // ErrOptionsMismatch reports a handshake from a peer whose Link options
@@ -270,8 +279,11 @@ var ErrOptionsMismatch = errors.New("ake/record: peer's link options differ")
 
 // LinkOptions configures a Link. Both endpoints must use the same
 // Driver.ResendInterval, Driver.RekeyTimeout and Driver.AAD, and the same
-// Channel.MaxSkip and Channel.ReplayWindow; Digest covers exactly these, and
-// a handshake between two Links whose digests differ is refused.
+// Channel.MaxSkip and Channel.ReplayWindow, and both must have a Signer or
+// neither; Digest covers exactly these, and a handshake between two Links
+// whose digests differ is refused. The schedule of rekeys and checks,
+// Driver.RekeyInterval, Driver.RekeyAfterRecords, IdentityInterval and
+// MaxKeyAge, is each endpoint's own and is not part of Digest.
 //
 // RekeyTimeout must be 16 to 32 times ResendInterval, and half of it no
 // more resend intervals than a quarter of MaxSkip, a part of an interval
@@ -306,10 +318,10 @@ type LinkOptions struct {
 	Local, Peer ake.PublicIdentity
 	// Rand supplies the jitter of the backoff delays and nothing else; a
 	// test passes a deterministic reader. Nil means the system generator.
-	// A reader that returns an error other than io.EOF, or ends before it has
-	// given the eight bytes a draw takes, is not an error of the Link: that draw
-	// comes from the system generator, and the reader is tried again at the
-	// next one.
+	// A reader that returns an error other than io.EOF, or ends before it
+	// has given the eight bytes a draw takes, is not an error of the Link:
+	// that draw comes from the system generator, and the reader is tried
+	// again at the next one.
 	// It is read while the Link's lock is held, from whichever goroutine
 	// calls Tick, Receive or StartChannel, so a reader that blocks holds
 	// the Link up. Each Link reads it under its own lock and no other, so
@@ -320,11 +332,111 @@ type LinkOptions struct {
 	// Salts and nonces always come from the system generator, as
 	// crypto/rand.Reader held it when this package was initialised.
 	Rand io.Reader
+
+	// Signer is this endpoint's in-band signer, which holds the key of the
+	// Local identity. With it every channel the Link builds has it as its
+	// ChannelOptions.Signer, and its Driver runs in-band rekeys by itself,
+	// on Driver.RekeyInterval and Driver.RekeyAfterRecords, as the Driver
+	// documentation describes: they cannot be turned off, and a
+	// RekeyInterval of zero means two minutes. The Link reports them with
+	// LinkInbandRekeyCompleted and LinkInbandRekeyAborted, and keeps the
+	// identity check and the key age limit below. Without it the Link runs
+	// no in-band rekey, drops the peer's in-band frames as frames of an
+	// unknown kind, and has neither the identity check nor the key age
+	// limit. Both endpoints must have a signer or neither: whether a Link
+	// has one is part of Digest, so two Links that differ in it refuse each
+	// other's handshakes with ErrOptionsMismatch.
+	//
+	// A Link does not hold its lock while the signer signs, and holds it for
+	// everything else, so a signer that waits holds up no Seal, no Receive
+	// of a record and no Zero. The call that waits for it is held up for as
+	// long as the signer's call takes: the context the signer is given ends
+	// at most RekeyTimeout of real time after the Link's Driver made it,
+	// inside the call, when it began the step that signs (Driver), and a
+	// signer that returns when its context ends holds the call up no longer
+	// than that from then on. One Link can call its signer from two calls
+	// at once: the signing for a channel that has just replaced another can
+	// begin while the signing for the replaced one has not returned. A
+	// signer must be safe for concurrent use, and so must one given to
+	// several Links. What it had signed is used only where nothing ended
+	// its rekey meanwhile. An error the signer returns is read once, its
+	// Error method called when the signer returns, without the lock and
+	// outside that bound: an Error that waits holds up that one call for as
+	// long as it waits, and no other call of the Link. The methods of the
+	// signer's error are not called while the Link holds its lock, so they
+	// may call the Link. A signer that panics ends the call that had it
+	// sign with that panic, and with it the frames and the record that
+	// call would have returned; the events and the loss count of what it
+	// had done are each in the first output the Link makes after the
+	// change, which another call can have made while this one waited
+	// (LinkOutput.Events), and while any are left Wake says a Tick is due.
+	// NewLink refuses a signer whose Public is not Local, and an option set
+	// whose Channel.Signer is set: a Link gives its channels this signer
+	// and no other. Options does not return it.
+	Signer ake.InbandSigner
+	// IdentityInterval is how long after it adopted a channel the Link asks
+	// for a new channel while the current one works, so that a handshake,
+	// which authenticates both identity keys anew, replaces the channel: it
+	// seeks and raises NeedHandshake as it does without a channel, builds
+	// the new channel beside the current one and gives the current one up
+	// only once the new one is seen to work. The endpoint whose identity
+	// key is the lower one, which decides between crossed channels, asks
+	// IdentityInterval after its adoption; the other asks only where the
+	// channel has not been replaced 1.25 IdentityInterval after its own
+	// adoption, as when the lower one cannot start a handshake, and then
+	// only while it holds no attempt and no candidate and has taken no
+	// new-channel handshake of the peer's since that adoption, which the
+	// settlement of crossed channels would decide; so the two ends do not
+	// start crossed handshakes at every interval. A probe
+	// that passes does not end that seek. Zero means one hour, and a
+	// negative value turns the check off. It has effect only with a Signer,
+	// and it is not part of Digest.
+	IdentityInterval time.Duration
+	// MaxKeyAge is how long the Link seals application data on a channel
+	// whose keys have been neither replaced by a rekey that this endpoint
+	// completed, of either kind, nor by a new channel: both authenticate the
+	// peer's identity key. From the first call that is given a time at
+	// which the keys are that old or older, Seal and SealNumbered, which
+	// are given none, refuse with
+	// ErrKeyAge, and the Link seeks a new channel beside the current one
+	// and raises NeedHandshake, until a rekey completes, which also ends
+	// that seek where nothing else asked for it, or a new channel is
+	// adopted. Zero means two hours, and a negative value turns the limit
+	// off. It has effect only with a Signer, and it is not part of Digest.
+	//
+	// The limit is reached whenever neither a rekey has completed nor a
+	// channel has been adopted for MaxKeyAge. In-band rekeys run only while
+	// the channel carries traffic; a Tick applies the limit before its
+	// Driver's timers start a rekey that is due; and each endpoint's
+	// identity check runs from its own adoption of the channel, the one
+	// with the higher identity key a quarter of an interval longer, up to
+	// the longest duration, and waiting while an attempt or a candidate is
+	// held. Every rekey this endpoint completes gives the keys a new age,
+	// one that Driver.RekeyAfterRecords made due included. So a pair that
+	// is idle for MaxKeyAge with the identity check off reaches the limit,
+	// and one whose Driver.RekeyInterval, or whose identity check timed
+	// so, is not shorter than MaxKeyAge can reach it, where nothing else
+	// brings a rekey or a channel first. Seal then refuses until a rekey
+	// completes or a channel is adopted.
+	MaxKeyAge time.Duration
 }
+
+// The defaults of LinkOptions.IdentityInterval and LinkOptions.MaxKeyAge.
+const (
+	defaultIdentityInterval = time.Hour
+	defaultMaxKeyAge        = 2 * time.Hour
+)
 
 // Digest returns the digest of the options both endpoints must share. Pass
 // it to SealLinkPurpose, or seal with Link.SealPurpose, which uses the
 // digest of the options the Link was made with.
+//
+// It is SHA-384 of the label "ake-record-link-options-v1", then
+// ResendInterval, RekeyTimeout, MaxSkip and ReplayWindow, the last two with
+// their defaults in place of zero, and the length of AAD, each a big-endian
+// uint64, then AAD itself, and, for options with a Signer, one byte 0x01
+// after AAD. The length of AAD before it keeps that byte apart from AAD, and
+// options without a Signer add nothing after AAD.
 func (o LinkOptions) Digest() LinkOptionsDigest {
 	window, maxSkip, _ := o.Channel.defaults()
 	h := sha512.New384()
@@ -335,10 +447,16 @@ func (o LinkOptions) Digest() LinkOptionsDigest {
 		h.Write(n[:])
 	}
 	h.Write(o.Driver.AAD)
+	if o.Signer != nil {
+		h.Write([]byte{linkInbandMark})
+	}
 	var out LinkOptionsDigest
 	h.Sum(out[:0])
 	return out
 }
+
+// linkInbandMark is the byte Digest adds for options with a Signer.
+const linkInbandMark = 0x01
 
 // SealLinkPurpose seals the first record of a handshake toward a Link, which
 // tells the responder what the handshake is for. The initiator calls it on
@@ -544,8 +662,11 @@ func takeLinkPurpose(session *ake.Session, plaintext []byte) (*ake.Session, Hand
 }
 
 // LinkEvent reports a change of a Link's state. Events are edge triggers:
-// each is reported once, by the call that caused it. Status and Wake say
-// what holds now.
+// each is reported once, in the first output the Link makes after the
+// change. A call makes its output under the Link's lock, before it returns,
+// so that is the output of the call that made the change unless another
+// call made an output first or that call makes none (LinkOutput.Events).
+// Status and Wake say what holds now.
 //
 // Each event has a name, which String returns and MarshalText writes, and
 // the names are part of what a stored or logged LinkOutput holds, so they
@@ -553,8 +674,10 @@ func takeLinkPurpose(session *ake.Session, plaintext []byte) (*ake.Session, Hand
 // for LinkReplaced, "down" for LinkDown, "stalled" for LinkStalled,
 // "rekey completed" for LinkRekeyCompleted, "rekey aborted" for
 // LinkRekeyAborted, "options mismatch" for LinkOptionsMismatch,
-// "loss unknown" for LinkLossUnknown, "loss anomaly" for LinkLossAnomaly
-// and "recovered" for LinkRecovered.
+// "loss unknown" for LinkLossUnknown, "loss anomaly" for LinkLossAnomaly,
+// "recovered" for LinkRecovered, "in-band rekey completed" for
+// LinkInbandRekeyCompleted and "in-band rekey aborted" for
+// LinkInbandRekeyAborted.
 //
 // Later versions may add events. Give a switch over them a default case
 // and treat an event it does not name as informational. UnmarshalText
@@ -571,12 +694,48 @@ const (
 	LinkUp
 	// LinkReplaced means a channel was adopted in place of another, which is
 	// destroyed. Records sealed on the old one and not yet delivered are
-	// lost and are not counted: seal their plaintext again.
+	// lost and are not counted: seal their plaintext again. With a Signer
+	// the old one is kept, for receiving only, unless its Driver cannot be
+	// used, for one RekeyTimeout from the latest time after the zero time
+	// that the Link was given, or from the zero time if it was given none
+	// after it, and the peer does the same, so application data sealed on
+	// it can still be delivered in that time (Link); an application that
+	// seals again what was not acknowledged may then have it delivered
+	// twice. A channel replaced on a clock still before the zero time is
+	// thereby kept until one RekeyTimeout after the zero time, even where the
+	// clock then runs on across it: one replaced a RekeyTimeout before the
+	// zero time is kept for two. On a clock that never reaches the zero time,
+	// that time never comes, and the channel is kept until a ninth displaces
+	// it or the Link is destroyed. A Link keeps at most eight replaced
+	// channels: where a ninth would be kept, the one whose time comes first is
+	// destroyed, and of several with that time the one replaced first, never
+	// the one just replaced; its records are lost from then on.
+	//
+	// With a Signer, then, LinkReplaced is not the moment from which the
+	// old channel's keys count for nothing. What is delivered from a kept
+	// channel is authenticated under that channel's keys and under nothing
+	// newer, and is reported with that channel's tag (LinkOutput.OpenedAt);
+	// the Link also passes on the loss reports of that channel. A party
+	// that holds the replaced channel's sending state can therefore have
+	// records of its own making delivered, and can hide losses in those
+	// reports, for as long as the channel is kept. That ends earlier where
+	// the kept channel is destroyed first, as the one whose time comes first
+	// is where a ninth would be kept, or every one when the Link is
+	// destroyed; where its receiving direction enters an epoch that party
+	// does not have, one of a rekey the channel had committed to or
+	// activated before it was replaced; and, on a kept channel that had
+	// activated such a rekey, where the grace for records of the epoch before
+	// it is used up. The ordinary checks of a record apply throughout. An
+	// application that replaces a channel to leave keys someone else may
+	// hold, as the identity check, the key age limit and the rekeys that keep
+	// aborting do, treats data whose OpenedAt.Tag is not the tag in use
+	// accordingly. The new channel's keys are not affected.
 	LinkReplaced
 	// LinkDown means the current channel is gone and there is none: this
 	// endpoint gave it up, the peer said it had, or a rekey left it
-	// unusable. Seal returns ErrNoChannel until LinkUp. Records sealed on
-	// the channel and not yet delivered are lost and are not counted.
+	// unusable. Seal returns ErrNoChannel until LinkUp.
+	// Records sealed on the channel and not yet delivered are lost and are
+	// not counted.
 	LinkDown
 	// LinkStalled means the current channel did not answer a probe, whatever
 	// started the probe: the application's Probe, the peer's records
@@ -592,9 +751,13 @@ const (
 	// this endpoint has finished a rekey of it.
 	LinkRekeyCompleted
 	// LinkRekeyAborted is DriverRekeyAborted for the current channel: this
-	// endpoint, which started the channel, withdrew a rekey whose reply did
+	// endpoint, which started the channel, aborted a rekey whose reply did
 	// not verify in time. The channel is unaffected; start again with a
-	// fresh handshake when convenient.
+	// fresh handshake when convenient. With a Signer, the third rekey in a
+	// row that aborts, of either kind, has the Link seek a new channel
+	// beside this one, which stays in use until the new one replaces it. A
+	// reply that does not verify changes nothing by itself: the rekey goes
+	// on waiting, and aborts at its timeout where no reply verifies.
 	LinkRekeyAborted
 	// LinkOptionsMismatch means the same as ErrOptionsMismatch. It is
 	// raised at the responder that read the handshake and at the initiator
@@ -645,6 +808,18 @@ const (
 	// channel up; the Link then seeks again when its next probe fails. It is
 	// not raised for a seek the application asked for with Rebuild.
 	LinkRecovered
+	// LinkInbandRekeyCompleted is DriverInbandRekeyCompleted for the current
+	// channel of a Link with a Signer: this endpoint has finished an in-band
+	// rekey of it, which the channel's Driver ran by itself. It asks nothing
+	// of the application.
+	LinkInbandRekeyCompleted
+	// LinkInbandRekeyAborted is DriverInbandRekeyAborted for the current
+	// channel of a Link with a Signer: the endpoint that started the channel
+	// aborted an in-band attempt, and its Driver starts the next one by
+	// itself. The channel is unaffected, and the event asks nothing of the
+	// application. After three aborted rekeys in a row, of either kind, the
+	// Link seeks a new channel beside this one and raises NeedHandshake.
+	LinkInbandRekeyAborted
 
 	// linkEvents is the number of events that have a name.
 	linkEvents
@@ -705,6 +880,10 @@ func (e LinkEvent) String() string {
 		return "loss anomaly"
 	case LinkRecovered:
 		return "recovered"
+	case LinkInbandRekeyCompleted:
+		return "in-band rekey completed"
+	case LinkInbandRekeyAborted:
+		return "in-band rekey aborted"
 	default:
 		return fmt.Sprintf("LinkEvent(%d)", uint8(e))
 	}
@@ -737,7 +916,15 @@ type LinkOutput struct {
 	// records the peer sealed before a rekey and this endpoint never
 	// opened. It is a count, so it is a field; the two other results of
 	// a loss report, that the count is unknown or cannot be right, are
-	// the events LinkLossUnknown and LinkLossAnomaly.
+	// the events LinkLossUnknown and LinkLossAnomaly. With a Signer the
+	// report can also be of a channel that a channel in use replaced and
+	// that the Link keeps for receiving, of which it can hold several: the
+	// channel the record was given for. The record that opens an epoch on
+	// such a channel reports its count here and does not set Opened, which
+	// only application data sets there. Like Events, Lost is of every
+	// change since the output before this one, whichever call made it: the
+	// sum of the counts reported since then, each in exactly one output,
+	// which stops at the largest number a uint64 holds.
 	Lost uint64
 	// Send holds frames for the record path, in order. The caller owns
 	// them. Pass each to the peer's Receive.
@@ -763,12 +950,12 @@ type LinkOutput struct {
 	// is being prepared begins none, whether its Request is that of the
 	// preparation, the same request asked again, or another, a request made
 	// since, as every one after a CannotInitiate is, which the preparation
-	// answers when it ends. A second handshake for one request is refused by StartChannel
-	// with its one-time prekey spent. The application reads Status just
-	// before it reserves the prekey and goes on only if Seeking is true,
-	// Attempt is false and StartAfter is not after the present time. A
-	// preparation ends with StartChannel, accepted or refused, with the
-	// CannotInitiate that follows a failed fetch, or with neither call
+	// answers when it ends. A second handshake for one request is refused by
+	// StartChannel with its one-time prekey spent. The application reads
+	// Status just before it reserves the prekey and goes on only if Seeking
+	// is true, Attempt is false and StartAfter is not after the present
+	// time. A preparation ends with StartChannel, accepted or refused, with
+	// the CannotInitiate that follows a failed fetch, or with neither call
 	// where that status read stops it. The Request the application keeps
 	// for the preparation is cleared when the preparation ends, however it
 	// ends, or the application begins none for any NeedHandshake that
@@ -791,8 +978,8 @@ type LinkOutput struct {
 	// 2^64-1. Tick can repeat that request until a new number is needed,
 	// when it closes the Link and returns ErrExhausted.
 	// The NeedHandshake following a CannotInitiate called while a handshake
-	// is still being prepared carries a new number: a new number does not mean that the
-	// running preparation is over, and begins no second one
+	// is still being prepared carries a new number: a new number does not
+	// mean that the running preparation is over, and begins no second one
 	// (NeedHandshake).
 	Request uint64
 	// Dropped is set by Receive when the frame it was given was not
@@ -810,7 +997,12 @@ type LinkOutput struct {
 	// current. Application data sets it, and so does a record that carries
 	// none: an epoch opener, an echo, a ready, the record that says the
 	// peer gave the channel up, or one of an unknown type. Delivered
-	// implies Opened.
+	// implies Opened. With a Signer it is also set, together with
+	// Delivered, by a record that the Driver of a replaced channel
+	// delivers: a channel that a channel in use replaced and that the Link
+	// keeps for receiving for a time, of which it can hold several
+	// (LinkReplaced). OpenedAt names that channel. No other record on such
+	// a channel sets it.
 	//
 	// It is not set by a control frame, which is not sealed; by a record
 	// that did not open, which includes every replay; or by a record that
@@ -832,14 +1024,44 @@ type LinkOutput struct {
 	// position is what the peer's SealNumbered returned for it. OpenedAt is
 	// the zero RecordPosition whenever Opened is false, and no record has
 	// that position: a Link refuses the all-zero tag for a channel, and
-	// every record has a direction.
+	// every record has a direction. With a Signer, the tag is that of a
+	// replaced channel for data that the Link delivers from one it keeps for
+	// receiving, and not the tag of the channel in use (Status): that data
+	// is authenticated under the replaced channel's keys only, for as long
+	// as the Link keeps that channel (LinkReplaced).
 	OpenedAt RecordPosition
 	// Known is set by OfferHandshake for a handshake this Link has taken
 	// before: do not call ake.Accept for it, which would refuse the spent
 	// one-time prekey as a failed authentication. The rest of the output is
 	// valid and may hold the answer to send again.
 	Known bool
-	// Events holds the changes this call made, in order.
+	// Events holds every change the Link made that no output has reported
+	// yet, in the order in which the changes were made, whichever call made
+	// them: each event is in exactly one output, the first that the Link
+	// makes after the change. A call makes its output under the Link's
+	// lock, before it returns: it takes everything not yet reported at that
+	// moment, and the next output made, by whichever call, has none of it.
+	// Where one call at a time uses the Link and every call returns, those
+	// are the changes this call made. They can be another call's in two
+	// cases. A call that makes no output, because its signer panicked or
+	// because it returns only an error, reports nothing: each thing it
+	// changed is in the first output the Link makes after that change, so
+	// the output that follows a panic can hold all of it, part of it or
+	// nothing. And with a Signer, a call that waited for its signer
+	// reports, in the output it makes after the wait, also the changes that
+	// calls made meanwhile and no output has reported, and the first call
+	// to make an output while another waits reports the changes the waiting
+	// call made before it waited: an adoption can be reported by a call
+	// that did not make it.
+	//
+	// The order is that in which the Link makes its outputs, under its
+	// lock: within one output the events are in the order of the changes,
+	// and no output holds a change made before one that an output made
+	// earlier holds. Calls on several goroutines can return to their
+	// callers in another order than the Link made their outputs, and the
+	// Link does not say which was made first: an application that needs
+	// the order of events across goroutines makes its calls one at a time.
+	// Status says what holds. After Zero nothing is reported.
 	Events []LinkEvent
 }
 
@@ -1115,6 +1337,10 @@ type linkAttempt struct {
 	gotAnswer  bool
 	nonce      [linkNonceSize]byte
 	nextEcho   time.Time
+	// unsought says the seek this attempt answers has ended without it, by
+	// a rekey that gave the keys a new age (keyed): it may still be adopted,
+	// and where it fails no seek follows.
+	unsought bool
 }
 
 func (a *linkAttempt) destroy() {
@@ -1146,10 +1372,18 @@ type linkHeld struct {
 // not write that state machine itself. Use one Link per peer identity key; a
 // peer that comes back with another key is another peer and gets a new Link.
 //
-// A Link does no I/O, starts no goroutine and reads no clock. The
-// application gives it two paths to the peer. On the record path it sends
-// the frames in Send and passes every frame that arrives to Receive. On the
-// handshake path it sends the handshakes in SendHandshake and, for each one
+// A Link does no I/O, starts no goroutine and reads no clock, with one
+// exception, the Driver's: with a Signer, a call that has an in-band message
+// signed gives the signer a context that also ends at most RekeyTimeout of
+// real time after the Driver made it, inside the call, when it began the
+// step that signs, so that a signer that waits, and returns when its
+// context ends, stops even when the application's timers run on the
+// goroutine it holds up, while one that does not heed its context holds its
+// call up for as long as it likes; the context's timer
+// runs its callback on a goroutine of its own. The application gives it two
+// paths to the peer. On the record path it sends the frames in Send and
+// passes every frame that arrives to Receive. On the handshake path it sends
+// the handshakes in SendHandshake and, for each one
 // that arrives, calls OfferHandshake, then ake.Accept, then AcceptHandshake.
 // It calls Tick whenever the time that Wake reports has come, which for a
 // new Link is at once, and reads Wake after every call. Where several
@@ -1216,10 +1450,21 @@ type linkHeld struct {
 //
 // What a Link leaves open, in short:
 //
-//   - Records sealed on a channel that the peer has given up, or that is
-//     replaced before they arrive, open nowhere and are not counted as
-//     lost. LinkReplaced and LinkDown mark the points after which an
-//     application seals again whatever it still needs delivered.
+//   - Records that arrive for a channel the receiving Link has given up, or
+//     has replaced and does not keep, open nowhere and are not counted as
+//     lost. A Link without a Signer keeps no channel it replaced. A Link
+//     with a Signer keeps a channel it replaced, for receiving only, for
+//     one RekeyTimeout from the latest time after the zero time that the
+//     Link was given, or from the zero time if it was given none after it:
+//     at most eight such channels, a ninth destroying the one whose time
+//     comes first, and never one whose Driver cannot be used. A channel it
+//     keeps never sends and never rekeys. A record that arrives on it is
+//     handled by that channel's Driver as Driver.Receive documents, which
+//     delivers application data and makes the loss reports, and the Link
+//     passes on the plaintext and the reports the Driver gives. What the
+//     sender's own Link holds decides none of this. LinkReplaced and
+//     LinkDown mark the points after which an application seals again
+//     whatever it still needs delivered.
 //   - An endpoint that restarted and cannot start a handshake can only send
 //     a hint, which is not authenticated. Its peer tests its channel with a
 //     sealed probe before it believes one; if every hint is lost, the peer
@@ -1239,13 +1484,44 @@ type linkHeld struct {
 // Channel used directly does not understand.
 //
 // All methods are safe for concurrent use; a Link runs one call at a time,
-// Seal included. A Link must not be copied. A copy, which go vet's
+// Seal included, except that with a Signer a call that waits for its signer
+// to sign an in-band message lets the others run meanwhile. A Link
+// must not be copied. A copy, which go vet's
 // copylocks check reports, is another handle on the same state: Zero
 // through either closes both. A nil Link, and one that NewLink
 // did not return, is caller misuse: every method with an error result
 // returns an error matching ake.ErrUsage, Wake and Status return zero
 // values, and Zero does nothing. After Zero every method with an error
 // result returns ErrClosed.
+//
+// # In-band rekeys, the identity check and the key age limit
+//
+// A Link with a Signer (LinkOptions.Signer) has the Driver of its channel
+// rekey it in-band, signed by both identity keys, while it carries traffic,
+// and reports each such rekey with LinkInbandRekeyCompleted. Three rekeys in
+// a row that abort, of either kind, have the Link seek a new channel beside
+// the one in use, which goes on working. An in-band rekey after which this
+// endpoint, having activated it, opens no record of the new epoch for one
+// RekeyTimeout ends the channel, as a rekey from a handshake does, whether
+// the peer did not follow or its records were lost: the Tick that finds
+// that time passed reports LinkDown, and the Link seeks a new channel, at
+// once where it was not seeking and on the schedule of its seek where it
+// was. The endpoint with the lower identity key asks for a new channel one
+// IdentityInterval after it adopted the one in use, beside it, and Seal
+// refuses with ErrKeyAge once the keys of the channel have reached
+// MaxKeyAge, while the Link asks for a new channel. A channel replaced by a
+// new one is kept, for receiving only, for one RekeyTimeout from the latest
+// time after the zero time that the Link was given, or from the zero time
+// if it was given none after it: it never sends and never rekeys, and a
+// record of the peer's that arrives on it is handled by its Driver as
+// Driver.Receive documents, the Link passing on the plaintext and the loss
+// reports the Driver gives. At most eight replaced channels are kept: a
+// ninth replacement within that time destroys the one whose time comes
+// first, and a replaced channel whose Driver cannot be used is not kept. A
+// Link calls its signer without its lock, and reads the text of an error
+// the signer returned right after, without it as well; everything that
+// changes the Link, its Drivers or its Channels it does holding the lock
+// (LinkOptions.Signer). A Link without a Signer does none of this.
 type Link struct {
 	_ noCopy
 	_ [0]func()
@@ -1275,14 +1551,29 @@ type linkState struct {
 	// returns the reader from it.
 	rand *linkRandom
 
+	// signing is the in-band signing all the Link's channels share, nil
+	// without a signer, made once by NewLink, the one place the Link calls
+	// the signer's Public. It is the one place the Link keeps the signer,
+	// behind a pointer of its own: opts holds none, so that fmt, which
+	// follows the pointer to this state where it prints a copy of a Link,
+	// reaches no field of a signer that is a struct value. identityInterval
+	// and maxKeyAge are the identity check and the key age limit in effect,
+	// zero where they are off, as both are without a signer.
+	signing          *inbandSigning
+	identityInterval time.Duration
+	maxKeyAge        time.Duration
+
 	// noUnknownTagProbe turns off the probe that a frame with an unknown tag
 	// starts. Nothing sets it outside this package's tests, which use it to
 	// show that two endpoints on different channels recover without it.
 	noUnknownTagProbe bool
 
-	// mu guards every field below, and is held for the whole of each call.
-	// A Link calls into its Drivers while holding it, and a Driver never
-	// calls back, so the order is Link, then Driver, then Channel.
+	// mu guards every field below, and is held for the whole of each call,
+	// but while a call waits for the signer of an in-band message
+	// (signStep): everything a Driver does for the Link, it does while the
+	// Link holds mu, and the signer's call touches neither. A Link calls
+	// into its Drivers while holding it, and a Driver never calls back, so
+	// the order is Link, then Driver, then Channel.
 	mu     sync.Mutex
 	closed bool
 	// ticked says Tick has run. Until it has, Wake reports untickedWake, so
@@ -1311,7 +1602,14 @@ type linkState struct {
 	attemptDied time.Time
 	step        time.Duration // next delay before jitter
 	curDelay    time.Duration // delay chosen at the last request
-	nextNeed    time.Time     // zero: at the next Tick
+	// nextNeed is the time of the next request for a handshake, once
+	// needArmed is set: from the first time a request was put somewhere
+	// (needAt), which a seek and every request do. While the Link seeks with
+	// no attempt it is then a timer whatever time it holds, the zero time
+	// included (Wake). Before that it is the zero time, and a Link that seeks
+	// from its start asks at its first Tick at or after the zero time.
+	nextNeed  time.Time
+	needArmed bool
 	// wanted says the Link asked for a handshake and no attempt has answered
 	// that request: the next StartChannel does, whenever it comes while the
 	// seek lasts and no channel is given up (seekAfter). Without it
@@ -1368,6 +1666,52 @@ type linkState struct {
 
 	rekeyHS   []byte
 	rekeyNext time.Time
+
+	// identityDue is when the identity check asks for a channel to replace
+	// the current one, while identityArmed is set (IdentityInterval).
+	// keyedUntil is when the keys of the current channel reach MaxKeyAge,
+	// while keyedArmed is set, which it is not without the limit; keyAged
+	// says they have, from the Tick at that time until a rekey completes or
+	// another channel is adopted, and Seal refuses meanwhile. Each of the two
+	// times is a deadline only while its flag is set, whatever time it
+	// holds: on a simulated clock it can be the zero time or one before it.
+	// Where the flag is not set the time is the zero time.
+	identityDue   time.Time
+	identityArmed bool
+	keyedUntil    time.Time
+	keyedArmed    bool
+	keyAged       bool
+	// ageSeek says the Link seeks because the key age limit asked, and for
+	// no other reason: a rekey that completes ends such a seek (keyed).
+	ageSeek bool
+	// peerShook says a new-channel handshake of the peer's has been taken
+	// since the last adoption: the higher-key endpoint's identity check
+	// then leaves the new channel to that handshake (Tick).
+	peerShook bool
+	// retired are the channels that channels in use replaced, each kept for
+	// receiving until its own time with a Signer (retire), in the order
+	// they were replaced.
+	retired []linkRetired
+	// latest is the latest time a call of the Link was given, whatever time
+	// that is, and clocked says a call has given one: the key age limit is
+	// applied at it (timeGiven, keyed). The replaced channels and the Wake
+	// of reports not yet given out count from the latest time after the
+	// zero time instead (latestSinceZero). identityHeld says the higher-key
+	// endpoint's identity check came while a new-channel handshake of the
+	// peer's was under way and was left to it; it is armed again when that
+	// handshake's candidate is gone unadopted (candidatesGone).
+	latest       time.Time
+	clocked      bool
+	identityHeld bool
+	// pending is the Link's one queue of reports: every event is added to
+	// it, and every loss count, at the moment the change is made, holding
+	// mu, so that it is in the order of the changes whichever calls made
+	// them. Every call that returns an output takes all of it into that
+	// output, holding mu, before it returns (reported): an event is in the
+	// first output made after its change. A call that makes no output,
+	// because its signer panicked or because it returns only an error,
+	// takes nothing out of the queue. Zero clears it.
+	pending linkReports
 
 	// The confirmation of the channel just adopted.
 	confirming   bool
@@ -1447,8 +1791,10 @@ type linkState struct {
 // output asks for the first handshake.
 //
 // Of the two identities it checks only that neither is the zero value and
-// that they differ. Any other value is taken as it is, whether or not it is
-// the identity key of anyone: NewLink has nothing to hold a key against. A
+// that they differ, and, where the options have a Signer, that the signer's
+// Public is Local. Any other value is taken as it is, whether or not it is
+// the identity key of anyone: without a Signer NewLink has nothing to hold a
+// key against, and it has nothing to hold Peer against in any case. A
 // Link made with a key that is not the application's own, or not the
 // peer's, is accepted and gives what the zero value would have given: it
 // asks for handshakes without end, refuses the Session of each with
@@ -1464,7 +1810,9 @@ type linkState struct {
 // it within half, and refuses every RekeyTimeout where MaxSkip is below
 // 32), when it is longer than a sixteenth of the longest time.Duration,
 // when Channel holds a limit no Channel can have (as NewChannel refuses
-// it), when Channel.StrictOrder is set, and when Driver.AAD is longer than
+// it), when Channel.StrictOrder is set, when Driver.RekeyInterval is
+// negative, as NewDriver refuses it, when Channel.Signer is set, when
+// Signer's Public is not Local, and when Driver.AAD is longer than
 // LinkOptions.Driver allows, so that NewDriver would refuse the Driver of
 // every channel.
 func NewLink(opts LinkOptions) (*Link, error) {
@@ -1531,6 +1879,25 @@ func NewLink(opts LinkOptions) (*Link, error) {
 		// a strict direction.
 		return nil, fmt.Errorf("%w: a Link does not support StrictOrder", ake.ErrUsage)
 	}
+	// NewDriver refuses it for every channel; a Link that could hold none
+	// is not made.
+	if opts.Driver.RekeyInterval < 0 {
+		return nil, fmt.Errorf("%w: rekey interval must not be negative", ake.ErrUsage)
+	}
+	// A Link gives its channels its own Signer, and no other.
+	if opts.Channel.Signer != nil {
+		return nil, fmt.Errorf("%w: a Link takes its in-band signer in LinkOptions.Signer, not in Channel", ake.ErrUsage)
+	}
+	var signing *inbandSigning
+	if opts.Signer != nil {
+		// The check NewChannel makes of a signer, here against the Local
+		// identity, which every Session the Link takes authenticates for
+		// this endpoint (bound). It is made once: every channel shares its
+		// result, and the Link calls Public nowhere else.
+		if signing, err = newInbandSigning(opts.Signer, opts.Local[:], opts.Peer[:]); err != nil {
+			return nil, err
+		}
+	}
 	// The AAD is judged by its length alone, before it is copied or hashed:
 	// framed with the options digest it is the AAD of every channel's
 	// Driver, which NewDriver would refuse.
@@ -1553,23 +1920,41 @@ func NewLink(opts LinkOptions) (*Link, error) {
 	if opts.Rand != nil {
 		random = &linkRandom{reader: opts.Rand}
 	}
-	// The digest is computed: the options the Link keeps hold no reader,
-	// which random alone holds from here on.
-	opts.Rand = nil
+	// The digest is computed: the options the Link keeps hold no signer,
+	// which signing alone holds from here on, and no reader, which random
+	// alone holds.
+	opts.Signer, opts.Rand = nil, nil
 	l := &Link{linkState: &linkState{
 		opts:      opts,
 		drvOpt:    drvOpt,
 		optDigest: digest,
 		lower:     bytes.Compare(opts.Local[:], opts.Peer[:]) < 0,
 		rand:      random,
+		signing:   signing,
 		seeking:   true,
 		maxSkip:   uint64(maxSkip),
 		window:    uint64(window),
 	}}
+	if signing != nil {
+		l.identityInterval = linkInterval(opts.IdentityInterval, defaultIdentityInterval)
+		l.maxKeyAge = linkInterval(opts.MaxKeyAge, defaultMaxKeyAge)
+	}
 	l.step = l.baseStep()
 	l.probeStep = l.baseProbeStep()
 	l.confStep = l.resend()
 	return l, nil
+}
+
+// linkInterval returns the interval an option sets: its default for zero,
+// and zero, which turns it off, for a negative value.
+func linkInterval(option, byDefault time.Duration) time.Duration {
+	switch {
+	case option == 0:
+		return byDefault
+	case option < 0:
+		return 0
+	}
+	return option
 }
 
 var errNilLink = fmt.Errorf("%w: nil or uninitialized Link", ake.ErrUsage)
@@ -1684,7 +2069,29 @@ func (l *Link) jitter(step time.Duration) time.Duration {
 	return step + time.Duration(binary.BigEndian.Uint64(b[:])%uint64(half+1))
 }
 
-func (l *Link) event(out *LinkOutput, e LinkEvent) { out.Events = append(out.Events, e) }
+// report adds the event e to the Link's queue of reports, at the moment of
+// the change it reports (pending). The caller holds the lock.
+func (l *Link) report(e LinkEvent) { l.pending.events = append(l.pending.events, e) }
+
+// linkReports is what a Link has to report and has not given out: the
+// events, in the order of the changes they report, and the sum of the loss
+// counts.
+type linkReports struct {
+	events []LinkEvent
+	lost   uint64
+}
+
+// reported returns out with every report the Link has not given out
+// (pending), which it takes: the events in order and the loss count. Every
+// call that returns an output passes it through here, holding the lock,
+// before it returns, so that an output holds every change made since the
+// output before it, whichever call made it.
+func (l *Link) reported(out LinkOutput) LinkOutput {
+	out.Events = append(out.Events, l.pending.events...)
+	out.Lost += l.pending.lost
+	l.pending = linkReports{}
+	return out
+}
 
 // refusalMAC is the code of an options refusal: HMAC-SHA-384 of
 // linkRefusalMACLabel under the refusal key, cut to linkRefusalMACSize
@@ -1724,12 +2131,87 @@ func (l *Link) tagHeld(tag ChannelTag) bool {
 	if l.attempt != nil && l.attempt.tag == tag {
 		return true
 	}
+	if l.retiredBy(tag) != nil {
+		return true
+	}
 	for _, c := range l.candidates {
 		if c.tag == tag {
 			return true
 		}
 	}
 	return false
+}
+
+// linkRetired is a channel that a channel in use replaced, kept for
+// receiving until its time (retire).
+type linkRetired struct {
+	ch    *linkChannel
+	until time.Time
+}
+
+// retiredBy returns the retired channel whose tag is tag, or nil.
+func (l *Link) retiredBy(tag ChannelTag) *linkChannel {
+	for _, r := range l.retired {
+		if r.ch.tag == tag {
+			return r.ch
+		}
+	}
+	return nil
+}
+
+// dropRetired destroys the retired channels whose time has come at now,
+// which is the latest time the Link was given (timeGiven): a call given an
+// older time keeps none past its time.
+func (l *Link) dropRetired(now time.Time) {
+	kept := l.retired[:0]
+	for _, r := range l.retired {
+		if now.Before(r.until) {
+			kept = append(kept, r)
+			continue
+		}
+		r.ch.destroy()
+	}
+	for i := len(kept); i < len(l.retired); i++ {
+		l.retired[i] = linkRetired{}
+	}
+	l.retired = kept
+}
+
+// destroyRetired destroys every retired channel, at Zero.
+func (l *Link) destroyRetired() {
+	for _, r := range l.retired {
+		r.ch.destroy()
+	}
+	l.retired = nil
+}
+
+// timeGiven applies what is due at now that the calls given no time rely
+// on, and that a call which waits for its signer without the lock must
+// leave done: the retired channels whose time has come are destroyed, and
+// the key age limit is applied, both at the latest time any call has given
+// (latest), since callers on several goroutines can give times out of
+// order. The first time given is the latest whatever it is, a time before
+// the zero time included, so that the key age limit runs on a simulated
+// clock there as on any other; the retired channels count from the latest
+// time after the zero time (latestSinceZero). Every call that is given the
+// time begins with it, Tick before its Driver's timers run.
+func (l *Link) timeGiven(now time.Time) {
+	if !l.clocked || now.After(l.latest) {
+		l.latest, l.clocked = now, true
+	}
+	l.dropRetired(l.latestSinceZero())
+	l.checkAge(l.latest)
+}
+
+// latestSinceZero returns the latest time after the zero time that a call of
+// the Link was given, or the zero time if it was given none after it: the
+// time from which a replaced channel is kept (retire) and at which reports
+// that no output has given out make a Tick due (Wake).
+func (l *Link) latestSinceZero() time.Time {
+	if l.latest.After(time.Time{}) {
+		return l.latest
+	}
+	return time.Time{}
 }
 
 // bound refuses a Session, or a PendingSession, that is not between this
@@ -1771,12 +2253,17 @@ func (l *Link) sessionTag(session *ake.Session, want ake.SessionRole) (ChannelTa
 }
 
 // saltedDriver derives the channel of a handshake under salt. It does not
-// consume base.
+// consume base. With a Signer the channel has it as its in-band signer, and
+// verifies the peer's in-band messages against the Peer identity, which
+// every Session the Link takes authenticates for the peer (bound). The
+// signing is the one NewLink made, which a Channel only reads, so that no
+// call of the signer is made here.
 func (l *Link) saltedDriver(base *linkBase, salt []byte) (*Driver, error) {
 	ch, err := newSaltedChannel(base, l.opts.Channel, salt)
 	if err != nil {
 		return nil, err
 	}
+	ch.signing = l.signing
 	drv, err := NewDriver(ch, l.drvOpt)
 	if err != nil {
 		ch.Zero()
@@ -1901,7 +2388,14 @@ func (l *Link) seek(now time.Time) {
 	l.seeking, l.seekProbe = true, false
 	l.seekSince = now
 	l.restStep(now)
-	l.nextNeed, l.heldUntil = now, time.Time{}
+	l.needAt(now)
+	l.heldUntil = time.Time{}
+}
+
+// needAt puts the next request for a handshake at t, which is a timer from
+// then on while the Link seeks with no attempt (nextNeed).
+func (l *Link) needAt(t time.Time) {
+	l.nextNeed, l.needArmed = t, true
 }
 
 // restStep halves the request step, down to its start, once for every
@@ -1933,7 +2427,7 @@ func (l *Link) request(now time.Time) {
 // the next request that far ahead.
 func (l *Link) draw(now time.Time) {
 	l.curDelay = l.jitter(l.step)
-	l.nextNeed = now.Add(l.curDelay)
+	l.needAt(now.Add(l.curDelay))
 }
 
 // charge doubles the request step, up to its ceiling. Each request is
@@ -1957,7 +2451,8 @@ func (l *Link) remember(digest ake.InitialMessageDigest, now time.Time) {
 // delay to the next request runs from here, and, if the answer had opened,
 // every candidate is destroyed too. Without that last step the lower-key
 // endpoint could adopt a candidate whose initiator has meanwhile adopted this
-// attempt's channel on a late echo.
+// attempt's channel on a late echo. An attempt whose seek a completed rekey
+// ended (keyed) is not followed by another seek.
 func (l *Link) dropAttempt(now time.Time, failed bool) {
 	a := l.attempt
 	if a == nil {
@@ -1979,22 +2474,67 @@ func (l *Link) dropAttempt(now time.Time, failed bool) {
 	if answered && l.lower {
 		l.dropCandidates(now, nil)
 	}
-	if !l.seeking {
+	// An attempt whose seek a completed rekey ended seeks nothing more; the
+	// rest is as for any attempt that failed.
+	if !l.seeking && !a.unsought {
 		l.seek(now)
 	}
 	if next := now.Add(l.curDelay); next.After(l.nextNeed) {
-		l.nextNeed = next
+		l.needAt(next)
 	}
 }
 
+// dropCandidate destroys one candidate, which the caller found unusable.
+func (l *Link) dropCandidate(now time.Time, c *linkChannel) {
+	i := slices.Index(l.candidates, c)
+	if i < 0 {
+		return
+	}
+	l.remember(c.digest, now)
+	c.destroy()
+	l.candidates = slices.Delete(l.candidates, i, i+1)
+	l.candidatesGone(now)
+}
+
 func (l *Link) dropCandidates(now time.Time, except *linkChannel) {
+	gone := false
 	for _, c := range l.candidates {
 		if c != except {
 			l.remember(c.digest, now)
 			c.destroy()
+			gone = true
 		}
 	}
 	l.candidates = nil
+	if gone {
+		l.candidatesGone(now)
+	}
+}
+
+// candidatesGone follows candidates destroyed unadopted. Where none is left,
+// the peer's new-channel handshake that held back the higher-key endpoint's
+// identity check did not give a channel: the check is armed again for one
+// rekey timeout from now, and a later handshake of the peer's holds it back
+// again.
+func (l *Link) candidatesGone(now time.Time) {
+	if len(l.candidates) != 0 || !l.peerShook {
+		return
+	}
+	l.peerShook = false
+	if l.identityHeld && l.current != nil {
+		l.identityHeld = false
+		l.identityAt(now.Add(l.timeout()))
+	}
+}
+
+// identityAt sets the identity check at due.
+func (l *Link) identityAt(due time.Time) {
+	l.identityDue, l.identityArmed = due, true
+}
+
+// identityOff leaves the Link without an identity check to make.
+func (l *Link) identityOff() {
+	l.identityDue, l.identityArmed = time.Time{}, false
 }
 
 // adopt makes c current: it destroys the previous current channel, the
@@ -2007,7 +2547,7 @@ func (l *Link) dropCandidates(now time.Time, except *linkChannel) {
 // (restStep). The delay drawn at the last request is left as it is too.
 // The next attempt follows a request made after this adoption, which draws
 // another, since the request that stood unanswered is over with the seek.
-func (l *Link) adopt(now time.Time, c *linkChannel, out *LinkOutput) {
+func (l *Link) adopt(now time.Time, c *linkChannel) {
 	l.dropAttempt(now, false)
 	l.dropCandidates(now, c)
 	replaced := l.current != nil
@@ -2015,7 +2555,7 @@ func (l *Link) adopt(now time.Time, c *linkChannel, out *LinkOutput) {
 		if l.current.answered {
 			l.remember(l.current.digest, now)
 		}
-		l.current.destroy()
+		l.retire(now, l.current)
 	}
 	l.current = c
 	l.echoEpoch = 0
@@ -2033,10 +2573,140 @@ func (l *Link) adopt(now time.Time, c *linkChannel, out *LinkOutput) {
 	l.probing = false
 	l.tooFarSince = time.Time{}
 	l.rekeyHS = nil
+	// A new channel comes from a handshake that authenticated both identity
+	// keys: its keys are new, and the identity check runs from here
+	// (identityWait). The seek that ended with the adoption is over,
+	// whatever began it; where the keys of this channel are too old already
+	// at the latest time the Link was given, the key age limit begins one
+	// of its own (keyed).
+	l.ageSeek, l.peerShook, l.identityHeld = false, false, false
+	l.keyed(now)
+	l.identityOff()
+	if l.identityInterval > 0 {
+		l.identityAt(now.Add(identityWait(l.identityInterval, l.lower)))
+	}
 	if replaced {
-		l.event(out, LinkReplaced)
+		l.report(LinkReplaced)
 	} else {
-		l.event(out, LinkUp)
+		l.report(LinkUp)
+	}
+}
+
+// identityWait is how long after it adopted a channel a Link asks for a new
+// one for the identity check, at an interval of every. The endpoint with the
+// lower identity key, lower, asks after every; the other asks a quarter of
+// an interval later, and at least a nanosecond later, where the channel has
+// not been replaced by then, so that the check is made when only it can
+// start a handshake. The wait stops at the longest duration.
+func identityWait(every time.Duration, lower bool) time.Duration {
+	if lower {
+		return every
+	}
+	more := max(every/4, 1)
+	if every > math.MaxInt64-more {
+		return math.MaxInt64
+	}
+	return every + more
+}
+
+// retire gives up c, the channel in use that a new one replaces. With a
+// Signer, the peer replaces it on its own side at its own moment, and it
+// can go on sealing on c until then: the Link keeps c for receiving for one
+// RekeyTimeout, in which a record that arrives on it is handled by its
+// Driver as Driver.Receive documents, and then destroys it, each retired
+// channel at its own time. That time is counted from the latest time after
+// the zero time that the Link was given, or from the zero time if it was
+// given none after it (latestSinceZero, which is the time of this call where
+// that is the latest), and is compared with that same time (timeGiven),
+// so that a call given an older time neither keeps a channel longer nor
+// brings one back. Its Driver is put in receive-only mode at once: it
+// opens, counts and delivers records, and follows the peer's sending
+// epoch as its Channel does, but sends nothing, seals nothing and starts or
+// answers no rekey; an in-band step of its that waits for its signer is
+// discarded when it is finished. A retired channel of the responder may
+// hold the next epoch of a rekey it committed to until it is destroyed, at
+// its time or earlier, and never seals with it. Without a Signer, c is
+// destroyed at once, and so is a channel whose Driver cannot be used, which
+// is decided here, under the lock every call of that Driver is made under:
+// it can open nothing. At most maxLinkCandidates are kept, and a further
+// one destroys the one whose time comes first.
+func (l *Link) retire(now time.Time, c *linkChannel) {
+	if l.signing == nil || c.drv.usable() != nil {
+		c.destroy()
+		return
+	}
+	c.drv.retire()
+	if since := l.latestSinceZero(); since.After(now) {
+		now = since
+	}
+	l.retired = append(l.retired, linkRetired{ch: c, until: now.Add(l.timeout())})
+	if len(l.retired) > maxLinkCandidates {
+		first := 0
+		for i, r := range l.retired {
+			if r.until.Before(l.retired[first].until) {
+				first = i
+			}
+		}
+		l.retired[first].ch.destroy()
+		l.retired = slices.Delete(l.retired, first, first+1)
+	}
+}
+
+// keyed records that the keys of the current channel are new at now: the
+// channel was adopted, or this endpoint completed a rekey of it. Seal works
+// again where the key age limit stopped it, and the limit runs from now. A
+// seek that the limit began, and for which nothing else has asked since,
+// ends: the keys are new, and the channel works. An attempt in flight for
+// that seek is left to end by itself: it may still be adopted, and where it
+// fails the Link does not seek for it (dropAttempt).
+//
+// now can be older than the latest time a call has given the Link, where
+// calls on several goroutines give their times out of order: the limit then
+// counts from now, and where that is past already at the latest time, the
+// keys are too old: Seal is refused, and the limit is applied anew, so that
+// the Link seeks for it whatever became of an earlier seek. An adoption,
+// which ends the seek it answers, is followed by a new one then.
+func (l *Link) keyed(now time.Time) {
+	l.keyedUntil, l.keyedArmed = time.Time{}, false
+	if l.maxKeyAge > 0 {
+		l.keyedUntil, l.keyedArmed = now.Add(l.maxKeyAge), true
+		if l.clocked && !l.keyedUntil.After(l.latest) {
+			l.keyAged = false
+			l.checkAge(l.latest)
+			return
+		}
+	}
+	l.keyAged = false
+	if l.ageSeek && l.seeking {
+		l.seeking, l.seekProbe, l.wanted = false, false, false
+		l.ageSeek = false
+		if l.attempt != nil {
+			l.attempt.unsought = true
+		}
+	}
+}
+
+// escalate makes the Link seek a new channel beside the current one, which
+// it keeps, for a reason that a probe of the current channel cannot answer:
+// the identity check, the key age limit, or rekeys that keep aborting. The
+// request is made at the next Tick, which is due at once, unless the
+// Link already seeks; a probe that passes does not end this seek, as for
+// one the application asks for with Rebuild. byAge says the key age limit
+// asks: a rekey that completes ends a seek that only the limit began
+// (keyed).
+func (l *Link) escalate(now time.Time, byAge bool) {
+	l.ageSeek = byAge && (!l.seeking || l.ageSeek)
+	l.seek(now)
+	l.seekProbe = false
+}
+
+// checkAge applies the key age limit at now, which every call that is given
+// the time does, so that Seal, which is given none, refuses from the latest
+// time the Link was given on.
+func (l *Link) checkAge(now time.Time) {
+	if l.current != nil && !l.keyAged && l.keyedArmed && !now.Before(l.keyedUntil) {
+		l.keyAged = true
+		l.escalate(now, true)
 	}
 }
 
@@ -2114,7 +2784,7 @@ func (l *Link) seekAfter(now time.Time, delay time.Duration) {
 	}
 	l.seeking, l.seekProbe = true, false
 	l.restStep(now)
-	l.nextNeed = now.Add(delay)
+	l.needAt(now.Add(delay))
 	l.heldUntil = l.nextNeed
 	// A request that stood unanswered is over: the delay holds for every
 	// start, and the Link asks again when it has ended (Tick).
@@ -2134,6 +2804,8 @@ func (l *Link) dropCurrent(now time.Time) {
 	l.probing, l.confirming, l.seekProbe = false, false, false
 	l.tooFarSince = time.Time{}
 	l.rekeyHS = nil
+	l.identityOff()
+	l.keyedUntil, l.keyedArmed, l.keyAged, l.ageSeek = time.Time{}, false, false, false
 }
 
 // restoreProbeDelay puts back the delay of failed probes that a record of
@@ -2198,17 +2870,17 @@ func (l *Link) failConfirm(now time.Time, out *LinkOutput) {
 	l.sendInner(l.current, driverAbandoned, nil, out)
 	l.dropCurrent(now)
 	l.seekAfter(now, l.givenUp(now))
-	l.event(out, LinkDown)
+	l.report(LinkDown)
 }
 
 // abandoned handles the peer's abandoned record on the current channel: the
 // peer has destroyed the channel. Only the peer can seal the record, so no
 // forged one gets here, and a record opens once, so no second copy does. A
 // genuine record that the path held back gets here when it first arrives.
-func (l *Link) abandoned(now time.Time, out *LinkOutput) {
+func (l *Link) abandoned(now time.Time) {
 	l.dropCurrent(now)
 	l.seekAfter(now, l.givenUp(now))
-	l.event(out, LinkDown)
+	l.report(LinkDown)
 }
 
 // StartChannel begins a channel attempt, in answer to NeedHandshake. session
@@ -2255,11 +2927,11 @@ func (l *Link) abandoned(now time.Time, out *LinkOutput) {
 // during the preparation begins none, whatever its Request, the same as the
 // kept one or a new one, as after CannotInitiate: the preparation answers
 // whichever request stands when it ends. Read Status just before reserving
-// the peer's one-time prekey: where Seeking is false, Attempt is true or StartAfter
-// is after the present time, this call would be refused, and a prekey
-// reserved for it would be spent for nothing. The preparation ends there,
-// with no call, as it ends with this call whether it is accepted or
-// refused: an application that marks a preparation as running clears the
+// the peer's one-time prekey: where Seeking is false, Attempt is true or
+// StartAfter is after the present time, this call would be refused, and a
+// prekey reserved for it would be spent for nothing. The preparation ends
+// there, with no call, as it ends with this call whether it is accepted
+// or refused: an application that marks a preparation as running clears the
 // mark when the preparation ends, however it ends, and one that kept it
 // until a call of StartChannel or CannotInitiate would begin no
 // preparation for any later NeedHandshake.
@@ -2332,7 +3004,7 @@ func (l *Link) StartChannel(now time.Time, session *ake.Session, handshake []byt
 		deadline:   now.Add(l.timeout()),
 		nextResend: now.Add(l.resend()),
 	}
-	return LinkOutput{SendHandshake: [][]byte{append([]byte(nil), handshake...)}}, nil
+	return l.reported(LinkOutput{SendHandshake: [][]byte{append([]byte(nil), handshake...)}}), nil
 }
 
 // tableFull reports whether a new candidate would be refused: the table is
@@ -2406,14 +3078,14 @@ func (l *Link) OfferHandshake(now time.Time, digest ake.InitialMessageDigest, no
 			c.answerAt = now
 			out.Send = append(out.Send, append([]byte(nil), c.answer...))
 		}
-		return out, nil
+		return l.reported(out), nil
 	}
 	if l.current != nil && l.current.answered && l.current.digest == digest {
-		return out, nil
+		return l.reported(out), nil
 	}
 	for _, d := range l.dead {
 		if d.digest == digest {
-			return out, nil
+			return l.reported(out), nil
 		}
 	}
 	for i, h := range l.held {
@@ -2426,25 +3098,25 @@ func (l *Link) OfferHandshake(now time.Time, digest ake.InitialMessageDigest, no
 		// still be taken.
 		if l.tableFull(now) {
 			out.Dropped = ErrNotAdmitted
-			return out, nil
+			return l.reported(out), nil
 		}
 		session, purpose, tag, options, err := openLinkPurpose(h.pending, nonce, ciphertext)
 		if err != nil && !errors.Is(err, ErrMalformed) {
 			// Kept for the rest of its time, neither dropped nor extended,
 			// so that a copy with a damaged record gains nothing.
 			out.Dropped = err
-			return out, nil
+			return l.reported(out), nil
 		}
 		l.held = append(l.held[:i], l.held[i+1:]...)
 		if err != nil {
 			l.remember(digest, now)
 			out.Dropped = err
-			return out, nil
+			return l.reported(out), nil
 		}
 		routed, err := l.route(now, session, digest, purpose, tag, options)
 		if err != nil {
 			out.Dropped = err
-			return out, nil
+			return l.reported(out), nil
 		}
 		routed.Known = true
 		return routed, nil
@@ -2452,7 +3124,7 @@ func (l *Link) OfferHandshake(now time.Time, digest ake.InitialMessageDigest, no
 	if l.tableFull(now) || l.admissionsFull() {
 		return LinkOutput{}, ErrNotAdmitted
 	}
-	return LinkOutput{}, nil
+	return l.reported(LinkOutput{}), nil
 }
 
 // AcceptHandshake takes the PendingSession that ake.Accept returned for a
@@ -2526,6 +3198,8 @@ func (l *Link) AcceptHandshake(now time.Time, pending *ake.PendingSession, diges
 	if err := l.usable(); err != nil {
 		return LinkOutput{}, false, err
 	}
+	// What is due at the time given, whatever becomes of the call.
+	l.timeGiven(now)
 	// Checked before anything else, so that a handshake with another pair of
 	// identities leaves the pending session as it was. ake.Accept verified
 	// the initiator's signature, so from here on the handshake is one the
@@ -2586,7 +3260,7 @@ func (l *Link) route(now time.Time, session *ake.Session, digest ake.InitialMess
 		session.Zero()
 		l.remember(digest, now)
 		out.Dropped = ErrOptionsMismatch
-		l.event(&out, LinkOptionsMismatch)
+		l.report(LinkOptionsMismatch)
 		// The handshake is the peer's, made by a process whose options are
 		// not those the current channel was made under: that process may not
 		// hold the channel. It is tested as a hint has it tested, under the
@@ -2598,7 +3272,7 @@ func (l *Link) route(now time.Time, session *ake.Session, digest ake.InitialMess
 		if l.current != nil && l.attempt == nil {
 			l.probeOnHint(now, &out)
 		}
-		return out, nil
+		return l.reported(out), nil
 	}
 	if purpose == PurposeRekey {
 		switch {
@@ -2617,8 +3291,8 @@ func (l *Link) route(now time.Time, session *ake.Session, digest ake.InitialMess
 			return fail(err)
 		}
 		l.remember(digest, now)
-		l.absorb(l.current, d, &out)
-		return out, nil
+		l.absorb(now, l.current, d, &out)
+		return l.reported(out), nil
 	}
 	if l.tableFull(now) {
 		return fail(ErrNotAdmitted)
@@ -2678,8 +3352,9 @@ func (l *Link) route(now time.Time, session *ake.Session, digest ake.InitialMess
 		l.candidates = append(l.candidates[:0], l.candidates[1:]...)
 	}
 	l.candidates = append(l.candidates, c)
+	l.peerShook = true
 	out.Send = append(out.Send, append([]byte(nil), frame...))
-	return out, nil
+	return l.reported(out), nil
 }
 
 // CannotInitiate answers a NeedHandshake the application cannot meet, for
@@ -2722,7 +3397,7 @@ func (l *Link) CannotInitiate(now time.Time) (LinkOutput, error) {
 		l.charge()
 		l.charged = true
 	}
-	return LinkOutput{SendHint: l.seeking && l.attempt == nil}, nil
+	return l.reported(LinkOutput{SendHint: l.seeking && l.attempt == nil}), nil
 }
 
 // startProbe sends an echo with a fresh nonce on the current channel.
@@ -2842,7 +3517,7 @@ func (l *Link) Probe(now time.Time) (LinkOutput, error) {
 	case l.attempt != nil:
 		return LinkOutput{}, ErrAttemptPending
 	case l.probing || l.confirming:
-		return LinkOutput{}, nil
+		return l.reported(LinkOutput{}), nil
 	case now.Before(l.probeAllowed):
 		return LinkOutput{}, ErrProbeLimited
 	}
@@ -2851,7 +3526,7 @@ func (l *Link) Probe(now time.Time) (LinkOutput, error) {
 	if !l.probing {
 		return LinkOutput{}, ErrProbeSpent
 	}
-	return out, nil
+	return l.reported(out), nil
 }
 
 // ReceiveHint tells the Link that a hint arrived that claims to come from the
@@ -2880,13 +3555,13 @@ func (l *Link) Probe(now time.Time) (LinkOutput, error) {
 // without a channel as far as reaching the peer goes: the channel may be one
 // the peer's current process does not hold, as after the peer restarted
 // with other options, and a peer that cannot start a handshake has only its
-// hint to end the wait. Where that seek began eight rekey timeouts ago or more, a
-// hint there brings the next request forward as well as asking for a probe,
-// as a record refused as too far ahead does (Receive), and the seek that
-// the next failed probe begins makes its first request eight rekey timeouts
-// after the hint, or earlier or later where another rule of SPEC.md section
-// 13 sets it (rule 2), as when the peer's abandoned record gives the
-// channel up meanwhile. A hint to a Link that holds a channel
+// hint to end the wait. Where that seek began eight rekey timeouts ago or
+// more, a hint there brings the next request forward as well as asking for
+// a probe, as a record refused as too far ahead does (Receive), and the
+// seek that the next failed probe begins makes its first request eight
+// rekey timeouts after the hint, or earlier or later where another rule of
+// SPEC.md section 13 sets it (rule 2), as when the peer's abandoned record
+// gives the channel up meanwhile. A hint to a Link that holds a channel
 // and does not seek, or seeks beside it for less than eight rekey timeouts,
 // only asks for a probe. One allowance of a request brought forward per
 // eight rekey timeouts covers every hint and every such record. It returns
@@ -2904,7 +3579,7 @@ func (l *Link) ReceiveHint(now time.Time) (LinkOutput, error) {
 	l.expire(now)
 	// While an attempt is in flight a hint is ignored altogether.
 	if l.attempt != nil {
-		return out, nil
+		return l.reported(out), nil
 	}
 	// A hint leaves the probe step as it is. It is not authenticated, and
 	// time already takes off the step all that anything may (failedProbe):
@@ -2917,7 +3592,7 @@ func (l *Link) ReceiveHint(now time.Time) (LinkOutput, error) {
 		// and the hint brings the request forward under the conditions a
 		// record refused as too far ahead has there.
 		l.forwardBeside(now)
-		return out, nil
+		return l.reported(out), nil
 	}
 	// No channel: the endpoint is already seeking. The hint says the peer is
 	// there, so ask once at the next Tick, at most once per eight rekey
@@ -2937,7 +3612,7 @@ func (l *Link) ReceiveHint(now time.Time) (LinkOutput, error) {
 	if l.seeking {
 		l.bringForward(now)
 	}
-	return out, nil
+	return l.reported(out), nil
 }
 
 // probeOnHint tests the current channel for a hint, or for a handshake
@@ -2978,7 +3653,7 @@ func (l *Link) bringForward(now time.Time) bool {
 		at = l.heldUntil
 	}
 	if at.Before(l.nextNeed) {
-		l.nextNeed = at
+		l.needAt(at)
 	}
 	return true
 }
@@ -3029,7 +3704,7 @@ func (l *Link) resetBackoff(now time.Time) {
 	l.curDelay = 0
 	l.heldUntil = time.Time{}
 	if l.seeking {
-		l.nextNeed = now
+		l.needAt(now)
 	}
 }
 
@@ -3066,8 +3741,9 @@ func (l *Link) ResetBackoff(now time.Time) (LinkOutput, error) {
 	if err := l.usable(); err != nil {
 		return LinkOutput{}, err
 	}
+	l.timeGiven(now)
 	l.resetBackoff(now)
-	return LinkOutput{}, nil
+	return l.reported(LinkOutput{}), nil
 }
 
 // Rebuild makes the Link seek a new channel beside the current one, which
@@ -3087,6 +3763,7 @@ func (l *Link) Rebuild(now time.Time) (LinkOutput, error) {
 	if err := l.usable(); err != nil {
 		return LinkOutput{}, err
 	}
+	l.timeGiven(now)
 	if !l.seeking {
 		// The application's own decision: the request step starts over.
 		l.step = l.baseStep()
@@ -3094,35 +3771,178 @@ func (l *Link) Rebuild(now time.Time) (LinkOutput, error) {
 	}
 	l.seek(now)
 	// The application wants another channel: a probe that passes does not
-	// end this seek.
-	l.seekProbe = false
-	return LinkOutput{}, nil
+	// end this seek, and neither does a rekey that completes.
+	l.seekProbe, l.ageSeek = false, false
+	return l.reported(LinkOutput{}), nil
 }
 
-func (l *Link) absorb(c *linkChannel, d DriverOutput, out *LinkOutput) {
+// absorb takes the output of a call on the current channel's Driver, c, into
+// out: its frames (driverFrames), then what absorbEvents takes. The Driver
+// made that output while the Link held its lock, and the Link holds it
+// still, so every frame in it is of an attempt or a candidate that stands.
+func (l *Link) absorb(now time.Time, c *linkChannel, d DriverOutput, out *LinkOutput) {
+	l.driverFrames(c, d, out)
+	l.absorbEvents(now, d)
+}
+
+// driverFrames takes the frames of an output of c's Driver into out, under
+// c's tag.
+func (l *Link) driverFrames(c *linkChannel, d DriverOutput, out *LinkOutput) {
 	for _, frame := range d.Send {
 		out.Send = append(out.Send, frameFor(c.tag, frame))
 	}
-	out.Lost += d.Lost
+}
+
+// signStep runs the rest of an in-band step of c's Driver that a call on it
+// left waiting for its signature (DriverOutput.job), after the Link has
+// taken that call's output. It is the one place a Link releases its lock in
+// a call: around the signer's call, which touches nothing of the Link, of
+// the Driver or of the Channel. Holding the lock again, it has the Driver
+// finish the step, which installs the signed message only where the step's
+// reservation still stands, and takes what that adds: the frame to send, or
+// the end of the attempt. Whatever other calls did meanwhile, they did
+// holding the lock, to a Link and a Driver that were whole: a rekey started,
+// an attempt timed out, the channel replaced, given up or destroyed with
+// the Link each ended the step's reservation, and the finished step then
+// gives nothing, so that no frame of it is sent; the call that ended it
+// reported what there was to report.
+//
+// A step of a channel that the call's own output gave up is ended without
+// its signer. A frame that was the peer's offer, on a channel replaced
+// while its answer was signed, is dropped with ErrNoChannel. Where the
+// channel was replaced or given up while the signer ran, the frames this
+// call had made for it before, such as the ready and the echo that follow
+// an adoption, are taken out of the output with the step's: the peer is not
+// sent frames of a channel this endpoint has left.
+//
+// A signer that panics ends the call with its panic, and the output the
+// call had made is lost with it: the frames, and a record it delivered. Its
+// reports are not in that output: every event and every loss count is in
+// the Link's queue from the moment the change was made (pending), and the
+// first output made after the change holds it.
+func (l *Link) signStep(now time.Time, c *linkChannel, job *inbandJob, out *LinkOutput) {
+	if job == nil {
+		return
+	}
+	if l.closed || c != l.current {
+		c.drv.abandonStep(job)
+		return
+	}
+	// A signer's panic, which the application may recover, does not leave
+	// the step outstanding. The lock is held again by then.
+	finished := false
+	defer func() {
+		if !finished {
+			c.drv.abandonStep(job)
+		}
+	}()
+	func() {
+		l.mu.Unlock()
+		defer l.mu.Lock()
+		job.sign()
+		if linkAfterSigner != nil {
+			linkAfterSigner()
+		}
+	}()
+	d, err := c.drv.finishStep(job)
+	finished = true
+	switch {
+	case l.closed:
+		return
+	case c != l.current:
+		if job.answer != nil {
+			out.Dropped = ErrNoChannel
+		}
+		out.Send = slices.DeleteFunc(out.Send, func(frame []byte) bool {
+			return len(frame) >= ChannelTagSize && ChannelTag(frame[:ChannelTagSize]) == c.tag
+		})
+		return
+	}
+	if d.Dropped != nil {
+		out.Dropped = d.Dropped
+	}
+	l.absorb(now, c, d, out)
+	if err != nil || d.Event == DriverRebuildRequired {
+		l.lost(now)
+	}
+}
+
+// linkAfterSigner, when it is set, runs in signStep after the signer has
+// returned and before the Link's lock is held again. Nothing sets it
+// outside this package's tests, which use it to make other calls of the
+// Link at that moment.
+var linkAfterSigner func()
+
+// receiveNoStep is Driver.Receive on a Driver that starts no in-band step
+// where the Link calls it this way: a candidate's, a retired channel's, and
+// an attempt's before its answer has opened. No signer is called: a step
+// that waited for one all the same is ended unsigned.
+func receiveNoStep(drv *Driver, now time.Time, frame []byte) (DriverOutput, error) {
+	d, err := drv.receiveStep(now, frame)
+	if d.job != nil {
+		drv.abandonStep(d.job)
+		d.job = nil
+	}
+	return d, err
+}
+
+// lossFrom takes the loss report of a Driver's output into the Link's queue
+// of reports: the count, added to what the queue holds and stopping at the
+// largest number, and the two events. The Driver has moved its own count
+// on, so a report it made is never left out.
+func (l *Link) lossFrom(d DriverOutput) {
+	if l.pending.lost += d.Lost; l.pending.lost < d.Lost {
+		l.pending.lost = math.MaxUint64
+	}
 	if d.LossUnknown {
-		l.event(out, LinkLossUnknown)
+		l.report(LinkLossUnknown)
 	}
 	if d.LossAnomaly {
-		l.event(out, LinkLossAnomaly)
+		l.report(LinkLossAnomaly)
 	}
+}
+
+// absorbEvents takes the loss report and the events of a call on the current
+// channel's Driver into the Link's queue of reports (pending), from which
+// the next output takes them. A rekey that this endpoint completed, of either
+// kind, gives the channel's keys a new age (keyed); either kind is
+// identity-authenticated, a rekey from a handshake by the handshake and an
+// in-band one by the peer's signatures. The third rekey in a row that
+// aborted, of either kind, makes a Link with a Signer seek a new channel
+// beside this one (escalate). DriverRebuildRequired is left to the caller,
+// which gives the channel up (lost). An event that ends an attempt ends the
+// one the Driver has, which is the one a rekey's handshake is resent for.
+func (l *Link) absorbEvents(now time.Time, d DriverOutput) {
+	l.lossFrom(d)
 	switch d.Event {
 	case DriverRekeyCompleted:
-		l.event(out, LinkRekeyCompleted)
+		l.report(LinkRekeyCompleted)
 	case DriverRekeyAborted:
-		l.event(out, LinkRekeyAborted)
+		l.report(LinkRekeyAborted)
+	case DriverInbandRekeyCompleted:
+		l.report(LinkInbandRekeyCompleted)
+	case DriverInbandRekeyAborted:
+		l.report(LinkInbandRekeyAborted)
+	}
+	switch d.Event {
+	case DriverRekeyCompleted, DriverInbandRekeyCompleted:
+		l.keyed(now)
+		// The rekey whose handshake the Link resends is over: an in-band
+		// rekey runs only once the Driver has no other attempt.
+		l.rekeyHS = nil
+	case DriverRekeyAborted, DriverInbandRekeyAborted:
+		l.rekeyHS = nil
+	}
+	if l.signing != nil && d.inband == driverInbandEscalate {
+		l.escalate(now, false)
 	}
 }
 
 // lost handles a current Driver that reported that a rebuild is required.
-func (l *Link) lost(now time.Time, out *LinkOutput) {
+func (l *Link) lost(now time.Time) {
 	l.dropCurrent(now)
 	l.seek(now)
-	l.event(out, LinkDown)
+	l.report(LinkDown)
 }
 
 // Receive takes one frame from the record path. Application data is returned
@@ -3142,7 +3962,16 @@ func (l *Link) lost(now time.Time, out *LinkOutput) {
 // past it; ErrAuthentication for an answer that does not open under its
 // salt or a refusal whose code does not verify; and ErrOptionsMismatch for
 // the peer's genuine refusal. LinkOutput.Dropped says what a nil value does
-// and does not mean.
+// and does not mean. With a Signer, a frame for a channel kept for receiving
+// after its replacement is given to that channel's Driver, which only
+// receives, and what the Driver reports in Dropped stands: its reason for a
+// record that did not open or that it dropped, and for a frame that is not a
+// record, which such a Driver refuses with an error matching ErrClosed. The
+// Link adds one rule of its own: a record that opened there and is of one of
+// a Link's own types, an answer, an echo, a ready or the record that says
+// the peer gave the channel up, is dropped with an error matching
+// ErrNoChannel. An in-band offer whose channel was replaced while its answer
+// was signed is dropped with ErrNoChannel.
 //
 // A frame of the current channel that is dropped with ErrTooFarAhead is not
 // without effect. One rekey timeout after the first of them, with no record
@@ -3178,7 +4007,7 @@ func (l *Link) Receive(now time.Time, frame []byte) (LinkOutput, error) {
 	l.expire(now)
 	if len(frame) < ChannelTagSize+1 {
 		out.Dropped = fmt.Errorf("%w: short link frame", ErrMalformed)
-		return out, nil
+		return l.reported(out), nil
 	}
 	var tag ChannelTag
 	copy(tag[:], frame)
@@ -3188,11 +4017,13 @@ func (l *Link) Receive(now time.Time, frame []byte) (LinkOutput, error) {
 		l.receiveCurrent(now, inner, &out)
 	case l.attempt != nil && l.attempt.tag == tag:
 		l.receiveAttempt(now, inner, &out)
+	case l.retiredBy(tag) != nil:
+		l.receiveRetired(now, l.retiredBy(tag), inner, &out)
 	default:
 		for _, c := range l.candidates {
 			if c.tag == tag {
 				l.receiveCandidate(now, c, inner, &out)
-				return out, nil
+				return l.reported(out), nil
 			}
 		}
 		out.Dropped = ErrNoChannel
@@ -3209,9 +4040,48 @@ func (l *Link) Receive(now time.Time, frame []byte) (LinkOutput, error) {
 			l.startProbe(now, &out)
 		}
 	}
-	return out, nil
+	// Zero, called while the call waited for its signer, closed the Link.
+	if l.closed {
+		return LinkOutput{}, ErrClosed
+	}
+	// Every report the Link has, those of calls made while this one waited
+	// for its signer among them, in the order of the changes.
+	return l.reported(out), nil
 }
 
+// receiveRetired takes a frame for c, a channel that a channel in use
+// replaced, which the Link keeps for receiving (retire). Its Driver, in
+// receive-only mode, opens and counts the records and delivers application
+// data; it takes no other frame, and sends nothing, so what it gives to send
+// is never taken. What the Driver delivers is delivered, and what it drops
+// is dropped with its reason. Of the records that opened and that the
+// Driver neither delivered nor dropped, one of a Link's own types, an
+// answer, an echo, a ready or the peer's last record of the channel, is
+// dropped with an error matching ErrNoChannel: it asks something of the
+// channel in use, which this one is not; the record that opens an epoch is
+// accepted, with its loss report. The Driver signs nothing here.
+func (l *Link) receiveRetired(now time.Time, c *linkChannel, inner []byte, out *LinkOutput) {
+	d, err := receiveNoStep(c.drv, now, inner)
+	if err != nil {
+		out.Dropped = err
+		return
+	}
+	l.lossFrom(d)
+	switch {
+	case d.Delivered:
+		out.Plaintext, out.Delivered = d.Plaintext, true
+		out.Opened, out.OpenedAt = true, recordPosition(c.tag, inner)
+	case d.Dropped != nil:
+		out.Dropped = d.Dropped
+	case d.inner != 0:
+		out.Dropped = fmt.Errorf("%w: a record of a replaced channel that is not application data", ErrNoChannel)
+	}
+}
+
+// receiveCurrent takes a frame for the channel in use. Its Driver takes the
+// frame and the Link takes the Driver's output, all holding the lock; an
+// in-band message that the Driver then has to have signed is signed last,
+// without the lock (signStep).
 func (l *Link) receiveCurrent(now time.Time, inner []byte, out *LinkOutput) {
 	c := l.current
 	if inner[0] == frameAnswer || inner[0] == frameRefusal {
@@ -3219,21 +4089,34 @@ func (l *Link) receiveCurrent(now time.Time, inner []byte, out *LinkOutput) {
 		out.Dropped = ErrReplay
 		return
 	}
-	// The current channel's Driver is never one that needs a rebuild: only
-	// its Tick reaches that state, Tick runs it under this Link's lock, and
-	// the same call destroys the channel (lost).
-	d, err := c.drv.Receive(now, inner)
-	if err != nil {
-		out.Dropped = err
-		return
-	}
+	d, err := c.drv.receiveStep(now, inner)
+	l.currentResult(now, c, inner, d, err, out)
+	l.signStep(now, c, d.job, out)
+}
+
+// currentResult takes the output of the Driver's Receive for c, the channel
+// in use, of a frame inner of the peer's, which the Driver took while the
+// Link held its lock.
+//
+// The current channel's Driver is one that can be used: a call on it that
+// leaves it needing a rebuild, or unusable, is followed in the same call of
+// the Link by the end of the channel (lost). A record that opened in such a
+// call is delivered all the same.
+func (l *Link) currentResult(now time.Time, c *linkChannel, inner []byte, d DriverOutput, err error, out *LinkOutput) {
 	out.Dropped = d.Dropped
+	if err != nil && !d.Delivered {
+		out.Dropped = err
+	}
 	out.Plaintext, out.Delivered = d.Plaintext, d.Delivered
 	out.Opened = d.Opened
 	if d.Opened {
 		out.OpenedAt = recordPosition(c.tag, inner)
 	}
-	l.absorb(c, d, out)
+	l.absorb(now, c, d, out)
+	if err != nil || d.Event == DriverRebuildRequired {
+		l.lost(now)
+		return
+	}
 	switch {
 	case d.Opened:
 		l.tooFarSince = time.Time{}
@@ -3247,7 +4130,7 @@ func (l *Link) receiveCurrent(now time.Time, inner []byte, out *LinkOutput) {
 		return
 	}
 	if d.inner == driverAbandoned {
-		l.abandoned(now, out)
+		l.abandoned(now)
 		return
 	}
 	// The peer still seals on a channel this endpoint gave up on when a
@@ -3289,7 +4172,8 @@ func (l *Link) receiveCurrent(now time.Time, inner []byte, out *LinkOutput) {
 	// echoes is spent, one more probe may seal one echo, up to the half
 	// that is the limit whatever arrives (sendEcho).
 	l.echoCredit = true
-	if l.confirming && ((d.Delivered && l.confirmData) || (d.inner == driverReady && bytes.Equal(d.innerPayload, l.confirmNonce[:]))) {
+	if l.confirming && ((d.Delivered && l.confirmData) ||
+		(d.inner == driverReady && bytes.Equal(d.innerPayload, l.confirmNonce[:]))) {
 		// The peer holds this channel as its current one. Only an initiator
 		// that adopted seals data on it, and only an endpoint that holds it
 		// answers this confirmation's echo. For an initiator's confirmation
@@ -3321,7 +4205,7 @@ func (l *Link) receiveCurrent(now time.Time, inner []byte, out *LinkOutput) {
 		if l.seeking && l.seekProbe && l.attempt == nil &&
 			(l.attemptDied.IsZero() || !l.probeStart.Before(l.attemptDied.Add(l.timeout()))) {
 			l.seeking, l.seekProbe, l.wanted = false, false, false
-			l.event(out, LinkRecovered)
+			l.report(LinkRecovered)
 		}
 	}
 	// A probe that still runs and whose resends the quarter refuses
@@ -3360,7 +4244,13 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 				out.Dropped = err
 				return
 			}
-			d, err := drv.Receive(now, record)
+			// The record is opened with the lock held, and must start no
+			// in-band rekey, which would have the signer called: a peer that
+			// sealed application data in place of the answer could make it
+			// due. The Driver holds every rekey back until the answer has
+			// opened.
+			drv.setPreAnswer(true)
+			d, err := receiveNoStep(drv, now, record)
 			if err != nil || !d.Opened || d.inner != driverAnswer {
 				drv.Zero()
 				if out.Dropped = d.Dropped; out.Dropped == nil {
@@ -3368,6 +4258,7 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 				}
 				return
 			}
+			drv.setPreAnswer(false)
 			a.ch = &linkChannel{drv: drv, tag: a.tag, initiator: true}
 			a.gotAnswer = true
 			a.base.zero()
@@ -3395,7 +4286,7 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 			l.dropAttempt(now, true)
 			l.step = l.ceiling()
 			out.Dropped = ErrOptionsMismatch
-			l.event(out, LinkOptionsMismatch)
+			l.report(LinkOptionsMismatch)
 		default:
 			out.Dropped = fmt.Errorf("%w: not an answer", ErrMalformed)
 		}
@@ -3405,15 +4296,36 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 		out.Dropped = ErrReplay
 		return
 	}
-	d, err := a.ch.drv.Receive(now, inner)
-	if err != nil {
+	if l.signing != nil && (inner[0] == frameInbandOffer || inner[0] == frameInbandAnswer) {
+		out.Dropped = errInbandNotInUse
+		return
+	}
+	// The Driver takes the record and the Link takes its output, the
+	// adoption included, holding the lock. The record that adopts the
+	// attempt can make an in-band rekey due: its offer is signed last,
+	// without the lock, for the channel in use that the attempt's has become
+	// (signStep).
+	ch := a.ch
+	d, err := ch.drv.receiveStep(now, inner)
+	l.attemptRecord(now, a, inner, d, err, out)
+	l.signStep(now, ch, d.job, out)
+}
+
+// attemptRecord takes the output of the Driver's Receive for the channel of
+// the Link's answered attempt a, of a frame inner of the peer's.
+//
+// A Driver that cannot be used ends the attempt. A record of application
+// data that opened in the call still adopts the attempt and is delivered,
+// and the channel is then given up (lost).
+func (l *Link) attemptRecord(now time.Time, a *linkAttempt, inner []byte, d DriverOutput, err error, out *LinkOutput) {
+	ch := a.ch
+	if err != nil && !d.Delivered {
 		out.Dropped = err
+		l.dropAttempt(now, true)
 		return
 	}
 	out.Dropped = d.Dropped
-	for _, f := range d.Send {
-		out.Send = append(out.Send, frameFor(a.tag, f))
-	}
+	l.driverFrames(ch, d, out)
 	if !d.Opened {
 		return
 	}
@@ -3430,7 +4342,7 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 		l.dropAttempt(now, true)
 		next := now.Add(l.givenUp(now))
 		if next.After(l.nextNeed) {
-			l.nextNeed = next
+			l.needAt(next)
 		}
 		if next.After(l.heldUntil) {
 			l.heldUntil = next
@@ -3462,8 +4374,16 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 	// adopting, but one that does not could seal them on a candidate and
 	// then behave, leaving both ends up on different channels with nobody
 	// seeking. So the initiator confirms for itself.
-	l.adopt(now, adopted, out)
+	l.adopt(now, adopted)
 	out.Opened, out.OpenedAt = true, recordPosition(adopted.tag, inner)
+	// What else the call did is the channel in use's from here: the record
+	// that adopted it can have started an in-band rekey, whose end, an abort
+	// where no step could start, is reported. Its frames are taken above.
+	l.absorbEvents(now, d)
+	if err != nil || d.Event == DriverRebuildRequired {
+		l.lost(now)
+		return
+	}
 	if d.inner == driverEcho {
 		l.sendInner(adopted, driverReady, d.innerPayload, out)
 	}
@@ -3472,15 +4392,27 @@ func (l *Link) receiveAttempt(now time.Time, inner []byte, out *LinkOutput) {
 	}
 }
 
+// errInbandNotInUse drops an in-band frame for the Link's attempt or for a
+// candidate, before anything is checked: only the channel in use rekeys.
+var errInbandNotInUse = fmt.Errorf("%w: in-band frame for a channel not in use", ErrMalformed)
+
 // receiveCandidate handles a frame for a channel candidate.
 func (l *Link) receiveCandidate(now time.Time, c *linkChannel, inner []byte, out *LinkOutput) {
 	if inner[0] == frameAnswer || inner[0] == frameRefusal {
 		out.Dropped = fmt.Errorf("%w: not for a candidate", ErrMalformed)
 		return
 	}
-	d, err := c.drv.Receive(now, inner)
+	if l.signing != nil && (inner[0] == frameInbandOffer || inner[0] == frameInbandAnswer) {
+		out.Dropped = errInbandNotInUse
+		return
+	}
+	// A candidate's Driver is a responder's, which has no in-band step of
+	// its own to wait for in a Receive; one that is unusable all the same is
+	// of no use, and is destroyed. Data on a candidate is never delivered.
+	d, err := receiveNoStep(c.drv, now, inner)
 	if err != nil {
 		out.Dropped = err
+		l.dropCandidate(now, c)
 		return
 	}
 	out.Dropped = d.Dropped
@@ -3510,7 +4442,7 @@ func (l *Link) receiveCandidate(now time.Time, c *linkChannel, inner []byte, out
 		return
 	}
 	nonce := append([]byte(nil), d.innerPayload...)
-	l.adopt(now, c, out)
+	l.adopt(now, c)
 	out.Opened, out.OpenedAt = true, recordPosition(c.tag, inner)
 	l.sendInner(c, driverReady, nonce, out)
 	l.startConfirm(now, true, out)
@@ -3518,11 +4450,15 @@ func (l *Link) receiveCandidate(now time.Time, c *linkChannel, inner []byte, out
 
 // Seal seals plaintext as application data on the current channel and
 // returns the frame for the record path. It returns ErrNoChannel when there
-// is no channel: keep the plaintext and seal it after LinkUp. Otherwise it
-// returns an error matching ErrExhausted for an exhausted sending sequence
-// or lifetime application count (Rebuild replaces the channel), ErrClosed
-// after Zero, and an error wrapping ake.ErrUsage on a nil or zero Link and,
-// before anything is derived, for a plaintext that one record cannot carry:
+// is no channel: keep the plaintext and seal it after LinkUp. With a Signer,
+// it returns ErrKeyAge for a channel whose keys have reached MaxKeyAge at
+// the latest time a call of the Link was given, since Seal is given none:
+// keep the plaintext as well, and seal it once a rekey has completed or
+// another channel is adopted. Otherwise it returns an error matching
+// ErrExhausted for an exhausted sending sequence or lifetime application
+// count (Rebuild replaces the channel), ErrClosed after Zero, and an error
+// wrapping ake.ErrUsage on a nil or zero Link and, before anything is
+// derived, for a plaintext that one record cannot carry:
 // one byte short of what Channel.Seal accepts, or longer than an int holds
 // less the frame's 52 bytes. That plaintext is refused on a Link of any
 // state, as Channel.Seal and Driver.Seal refuse it, and only a nil or zero
@@ -3532,6 +4468,11 @@ func (l *Link) receiveCandidate(now time.Time, c *linkChannel, inner []byte, out
 // A frame that Seal returned is not known to arrive. If the channel is
 // replaced or lost before the peer opens it, it opens nowhere, and no count
 // reports it: after LinkReplaced or LinkDown, seal again what still matters.
+// With a Signer, a peer that replaced the channel keeps it for receiving
+// for a time, so such a frame can still open there (LinkReplaced). So can,
+// for that time, a frame that a holder of this channel's sending state
+// seals under it: the peer's replacing the channel does not at once end
+// what those keys are accepted for.
 func (l *Link) Seal(plaintext []byte) ([]byte, error) {
 	frame, _, err := l.seal(plaintext)
 	return frame, err
@@ -3571,6 +4512,9 @@ func (l *Link) seal(plaintext []byte) ([]byte, RecordPosition, error) {
 	}
 	if l.current == nil {
 		return nil, RecordPosition{}, ErrNoChannel
+	}
+	if l.keyAged {
+		return nil, RecordPosition{}, ErrKeyAge
 	}
 	wire, err := l.current.drv.Seal(plaintext)
 	if err != nil {
@@ -3658,11 +4602,11 @@ func (l *Link) StartRekey(now time.Time, session *ake.Session, tag ChannelTag, h
 		return LinkOutput{}, err
 	}
 	var out LinkOutput
-	l.absorb(l.current, d, &out)
+	l.absorb(now, l.current, d, &out)
 	l.rekeyHS = append([]byte(nil), handshake...)
 	l.rekeyNext = now.Add(l.resend())
 	out.SendHandshake = append(out.SendHandshake, append([]byte(nil), handshake...))
-	return out, nil
+	return l.reported(out), nil
 }
 
 // expire destroys the attempt and the candidates whose time has passed, and
@@ -3676,6 +4620,8 @@ func (l *Link) expire(now time.Time) {
 		// kept; the endpoint seeks.
 		l.dropAttempt(now, true)
 	}
+	// The retired channels and the key age limit (timeGiven).
+	defer l.timeGiven(now)
 	kept := l.candidates[:0]
 	for _, c := range l.candidates {
 		if now.Before(c.expires) {
@@ -3688,7 +4634,11 @@ func (l *Link) expire(now time.Time) {
 	for i := len(kept); i < len(l.candidates); i++ {
 		l.candidates[i] = nil
 	}
+	gone := len(kept) < len(l.candidates)
 	l.candidates = kept
+	if gone {
+		l.candidatesGone(now)
+	}
 	live := l.dead[:0]
 	for _, d := range l.dead {
 		if now.Before(d.until) {
@@ -3729,15 +4679,17 @@ func (l *Link) expire(now time.Time) {
 // RekeyTimeout in the past does not fail it at once for that reason, and
 // allows one further ResendInterval, once.
 //
-// One Tick does what is due in one order, always: the current channel's
-// Driver, what has passed its deadline, the attempt, a rekey's handshake, the
-// probes that were asked for, the confirmation, the probe, and the request
-// for a handshake last. The frames in Send and in SendHandshake are in that
-// order. SPEC.md section 13, "One run of the timers", says what follows
-// from it.
+// One Tick does what is due in one order, always: with a Signer the key age
+// limit, the current channel's Driver, what has passed its deadline, the
+// attempt, a rekey's handshake, the probes that were asked for, the
+// confirmation, the probe, with a Signer the identity check, and the
+// request for a handshake last. The frames in Send and in SendHandshake
+// are in that order. SPEC.md section 13, "One run of the timers", says what
+// follows from it.
 //
 // If a new request is due after request 2^64-1, Tick destroys and closes
-// the Link as Zero would and returns an empty output and ErrExhausted.
+// the Link as Zero would and returns ErrExhausted with an output that holds
+// nothing but the events and the loss count no output had given out yet.
 // Start a new Link with NewLink and discard preparations for the old Link.
 // Later calls to Tick return ErrClosed, as after Zero. A nil Link returns
 // an error wrapping ake.ErrUsage.
@@ -3751,14 +4703,44 @@ func (l *Link) Tick(now time.Time) (LinkOutput, error) {
 		return LinkOutput{}, err
 	}
 	l.ticked = true
+	// The key age limit and the retired channels first, so that a Seal that
+	// comes while this call waits for its signer without the lock is refused
+	// where the limit has passed, and no retired channel outlives its time.
+	l.timeGiven(now)
 	var out LinkOutput
-	if l.current != nil {
-		d, err := l.current.drv.Tick(now)
-		if err == nil {
-			l.absorb(l.current, d, &out)
-		}
-		if errors.Is(err, ErrRebuildRequired) || d.Event == DriverRebuildRequired {
-			l.lost(now, &out)
+	if c := l.current; c != nil {
+		// Every error of the Driver's timers says it cannot be used: it
+		// needs a rebuild. They run holding the Link's lock, and their output
+		// is taken holding it. An in-band offer that is due is then signed
+		// without the lock (signStep), and what the rest of this call does,
+		// it does to the Link as the calls made meanwhile left it.
+		//
+		// Timers that aborted a rekey from a handshake at its timeout leave
+		// the Driver idle, and an in-band rekey can have come due while that
+		// attempt stood, which those timers did not start: with a Signer
+		// they run once more, so that it starts in this Tick and the Tick
+		// leaves nothing of the Driver's due. Each run's reports go to the
+		// Link's queue by themselves, so the end of the one rekey and
+		// whatever the start of the other reports are both reported, in that
+		// order: in this Tick's output, unless a call that made its output
+		// while an offer of this Tick was signed took what the queue held at
+		// that moment, the first run's reports and any others, into its own.
+		for run := 0; run < 2 && c == l.current; run++ {
+			d, err := c.drv.tickStep(now)
+			if err == nil {
+				l.absorb(now, c, d, &out)
+			}
+			if err != nil || d.Event == DriverRebuildRequired {
+				l.lost(now)
+			}
+			l.signStep(now, c, d.job, &out)
+			if l.closed {
+				// Zero, called while the call waited for its signer.
+				return LinkOutput{}, ErrClosed
+			}
+			if l.signing == nil || d.Event != DriverRekeyAborted {
+				break
+			}
 		}
 	}
 	l.expire(now)
@@ -3833,7 +4815,7 @@ func (l *Link) Tick(now time.Time) (LinkOutput, error) {
 			// Whatever started the probe, the application is told: it holds
 			// a channel that Seal still accepts and that the peer did not
 			// answer on.
-			l.event(&out, LinkStalled)
+			l.report(LinkStalled)
 			if !l.seeking {
 				l.seek(now)
 				l.seekProbe = true
@@ -3842,12 +4824,37 @@ func (l *Link) Tick(now time.Time) (LinkOutput, error) {
 				// seek's first request waits until that allowance is whole
 				// again (forwardBeside).
 				if wait := l.besideForward.Add(l.ceiling()); !l.besideForward.IsZero() && wait.After(l.nextNeed) {
-					l.nextNeed = wait
+					l.needAt(wait)
 				}
 			}
 		case !now.Before(l.nextProbe) && l.current != nil:
 			l.nextProbe = now.Add(l.resend())
 			l.sendEcho(l.probeNonce[:], true, &out)
+		}
+	}
+	// With a Signer, the identity check, which has the Link seek beside its
+	// channel, after the probe, so that a seek a probe began here is one no
+	// probe ends either.
+	// The endpoint with the higher identity key asks only where nothing is
+	// under way toward a new channel: with an attempt or a candidate held,
+	// it looks again one rekey timeout later, and once a new-channel
+	// handshake of the peer's has been taken since the adoption, it leaves
+	// the new channel to the peer, as the settlement of crossed channels
+	// would, until the candidate of that handshake is gone unadopted
+	// (candidatesGone).
+	if l.current != nil && l.identityArmed && !now.Before(l.identityDue) {
+		switch {
+		case l.lower:
+			l.identityOff()
+			l.escalate(now, false)
+		case l.peerShook:
+			l.identityOff()
+			l.identityHeld = true
+		case l.attempt != nil || len(l.candidates) != 0:
+			l.identityAt(now.Add(l.timeout()))
+		default:
+			l.identityOff()
+			l.escalate(now, false)
 		}
 	}
 	// While seeking, the request for a handshake follows the backoff whether
@@ -3863,11 +4870,14 @@ func (l *Link) Tick(now time.Time) (LinkOutput, error) {
 			// one attempt it admitted before. Without a delay to repeat it
 			// at, the application has started the step over (resetBackoff),
 			// and the request is made anew below.
-			l.nextNeed = now.Add(l.curDelay)
+			l.needAt(now.Add(l.curDelay))
 		} else {
 			if l.requestNumber == math.MaxUint64 {
+				// The reports not yet given out go with the error: no call
+				// of this Link returns an output after it.
+				last := l.reported(LinkOutput{})
 				l.zeroLocked()
-				return LinkOutput{}, ErrExhausted
+				return last, ErrExhausted
 			}
 			l.draw(now)
 			l.wanted, l.charged = true, false
@@ -3876,19 +4886,43 @@ func (l *Link) Tick(now time.Time) (LinkOutput, error) {
 		out.NeedHandshake = true
 		out.Request = l.requestNumber
 	}
-	return out, nil
+	// Every report the Link has, those of calls made while this one waited
+	// for its signer among them, in the order of the changes.
+	return l.reported(out), nil
 }
 
 // Wake returns when Tick is next due, or the zero time when no timer is
 // needed. It is the current answer whenever it is called: read it after any
 // other call has returned and set one timer from it, replacing any earlier
-// one. A time that has already passed means Tick is due now. A Link that
-// has not been ticked yet returns, whatever else it holds, the instant one
-// nanosecond after the zero time, which has passed at every time time.Now
-// returns and at every time after the zero time, so that the first Tick
-// runs at once for an application that sets its timer only from a Wake
-// that is not zero; from the first Tick on, Wake reports the Link's
-// timers. Wake is the zero time on a nil Link and after Zero.
+// one. A time that has already passed means Tick is due now.
+//
+// While the Link has reports that no output has given out, which a call
+// ended by its signer's panic can leave (LinkOptions.Signer), Wake is the
+// latest time after the zero time that a call of the Link was given, or the
+// instant one nanosecond after the zero time when none was: a Link given no
+// time, or only the zero time or times before it. The next Tick at or after
+// that time gives the reports out; a clock that has not reached it, as one
+// that runs before the zero time has not, finds the Tick due when it does.
+// This value is never a time before the zero time. Otherwise, a Link that
+// has not been ticked yet returns that same instant, one nanosecond after
+// the zero time, which has passed at every time time.Now returns and at
+// every time after the zero time, so that the first Tick runs at once for
+// an application that sets its timer only from a Wake that is not zero; and
+// from the first Tick on, Wake reports the Link's timers, which are counted
+// from the times the Link was given: an application that gives it times
+// before the zero time, as a simulated clock can, gets timers before it.
+// The next request for a handshake, once something has set it, as a seek, a
+// request or ResetBackoff does, while the Link seeks with no attempt of its
+// own, and with a Signer the identity check, the key age limit and the
+// timers of the channel's Driver, are timers whatever time they hold: one
+// that falls exactly on the zero time is reported as that same instant one
+// nanosecond after it, since the zero time means no timer, and the Tick at
+// that instant, or any later one, finds it due. A Link that has sought
+// since it started, on a clock before the zero time, has no such request
+// until something sets one: it asks for no handshake by itself and, once
+// ticked, reports the zero time until something sets a timer, as the
+// package documentation says of such a clock.
+// Wake is the zero time on a nil Link and after Zero.
 func (l *Link) Wake() time.Time {
 	if l == nil || l.linkState == nil {
 		return time.Time{}
@@ -3897,6 +4931,16 @@ func (l *Link) Wake() time.Time {
 	defer l.mu.Unlock()
 	if l.usable() != nil {
 		return time.Time{}
+	}
+	if len(l.pending.events) != 0 || l.pending.lost != 0 {
+		// Reports that no output has given out make a Tick due: at the
+		// latest time after the zero time that a call was given, which has
+		// come on a clock that does not run backwards, or one nanosecond
+		// after the zero time when no call was given such a time.
+		if since := l.latestSinceZero(); !since.IsZero() {
+			return since
+		}
+		return untickedWake
 	}
 	if !l.ticked {
 		return untickedWake
@@ -3912,6 +4956,18 @@ func (l *Link) Wake() time.Time {
 		if !l.tooFarSince.IsZero() {
 			earliest(l.tooFarSince.Add(l.timeout()))
 		}
+		// The two deadlines of a Link with a Signer are timers while they
+		// are armed, whatever time they hold: one at the zero time itself
+		// is reported as the earliest time after it.
+		if l.identityArmed {
+			earliest(notZero(l.identityDue))
+		}
+		if l.keyedArmed && !l.keyAged {
+			earliest(notZero(l.keyedUntil))
+		}
+	}
+	for _, r := range l.retired {
+		earliest(r.until)
 	}
 	for _, c := range l.candidates {
 		earliest(c.expires)
@@ -3943,8 +4999,12 @@ func (l *Link) Wake() time.Time {
 	if l.rekeyHS != nil {
 		earliest(l.rekeyNext)
 	}
-	if l.seeking && l.attempt == nil {
-		earliest(l.nextNeed)
+	// The next request is a timer while the Link seeks with no attempt,
+	// once it was put somewhere, whatever time it holds: a seek begun at the
+	// zero time puts it there, and it is reported as the earliest time after
+	// it.
+	if l.seeking && l.attempt == nil && l.needArmed {
+		earliest(notZero(l.nextNeed))
 	}
 	return next
 }
@@ -3954,6 +5014,17 @@ func (l *Link) Wake() time.Time {
 // UTC. It has passed at every later time, as at every time time.Now
 // returns; at the zero time, and at a time of a year before 1, it has not.
 var untickedWake = time.Time{}.Add(time.Nanosecond)
+
+// notZero returns t, or untickedWake, the earliest time after the zero
+// time, where t is the zero time: Wake keeps the zero time for no timer,
+// and a deadline that a simulated clock put exactly there is due from then
+// on all the same.
+func notZero(t time.Time) time.Time {
+	if t.IsZero() {
+		return untickedWake
+	}
+	return t
+}
 
 // Identities returns the two identity keys the Link is bound to, the Local
 // and Peer of the options NewLink was given: public keys, which the Link
@@ -3972,11 +5043,15 @@ func (l *Link) Identities() (local, peer ake.PublicIdentity) {
 
 // Options returns the options NewLink was given, as it was given them: the
 // two identity keys, which are public, the Driver and Channel options, and
-// the Rand reader itself. Driver.AAD is a copy, nil where NewLink was given
-// nil and empty where it was given an empty slice, which the caller may
-// change without changing the Link; the options cannot be changed through
-// what Options returns. It is the zero LinkOptions on a nil Link and after
-// Zero, as Status is.
+// the Rand reader itself, with one exception: Signer is nil, since a signer
+// holds a private key and the options are no way to reach it. So the Digest
+// of what Options returns is that of options without a Signer, which is not
+// the Link's own digest where it has one, and a Link made from it again
+// needs the signer set anew. Driver.AAD is a copy, nil where NewLink was
+// given nil and empty where it was given an empty slice, which the caller
+// may change without changing the Link; the options cannot be changed
+// through what Options returns. It is the zero LinkOptions on a nil Link
+// and after Zero, as Status is.
 func (l *Link) Options() LinkOptions {
 	if l == nil || l.linkState == nil {
 		return LinkOptions{}
@@ -3988,6 +5063,7 @@ func (l *Link) Options() LinkOptions {
 	}
 	opts := l.opts
 	opts.Driver.AAD = bytes.Clone(l.opts.Driver.AAD)
+	opts.Signer = nil
 	if l.rand != nil {
 		opts.Rand = l.rand.reader
 	}
@@ -3999,12 +5075,15 @@ func (l *Link) Options() LinkOptions {
 // Zero.
 //
 // Status and Seal are given no time, and none of Status, Seal, ResetBackoff
-// and Rebuild destroys anything. A snapshot can therefore show an attempt, or
-// count a candidate, that is past its deadline: it is gone at the next
-// Tick, or at the next call that is given the time and counts as something
-// arriving, exactly one RekeyTimeout after it began or later: Receive,
-// ReceiveHint, OfferHandshake, AcceptHandshake, StartChannel,
-// CannotInitiate, Probe and StartRekey.
+// and Rebuild destroys an attempt, a candidate or a held handshake; with a
+// Signer, ResetBackoff and Rebuild, which are given the time, destroy the
+// replaced channels whose time has come, which a snapshot does not show. A
+// snapshot can therefore show an attempt, or count a candidate, that is
+// past its deadline: it is gone at the next Tick, or at the next call that
+// is given the time and counts as something arriving, exactly one
+// RekeyTimeout after it began or later: Receive, ReceiveHint,
+// OfferHandshake, AcceptHandshake, StartChannel, CannotInitiate, Probe and
+// StartRekey.
 func (l *Link) Status() LinkStatus {
 	if l == nil || l.linkState == nil {
 		return LinkStatus{}
@@ -4060,6 +5139,7 @@ func (l *Link) zeroLocked() {
 		l.current.destroy()
 		l.current = nil
 	}
+	l.destroyRetired()
 	if l.attempt != nil {
 		l.attempt.destroy()
 		l.attempt = nil
@@ -4074,4 +5154,5 @@ func (l *Link) zeroLocked() {
 	l.held = nil
 	l.dead = nil
 	l.rekeyHS = nil
+	l.pending = linkReports{}
 }

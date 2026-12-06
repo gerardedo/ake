@@ -18,9 +18,10 @@ claims and qualifications are normative only in [SPEC.md sections
 ## Scope
 
 The manuscript covers the core asynchronous handshake and Session leaves, the
-record Channel and symmetric ratchet, rekey composition, Driver refinement,
-Link safety and adoption consistency, their end-to-end composition, and the
-separate forward-secure statement-signature service.
+record Channel and symmetric ratchet, rekey composition, the identity-signed
+in-band rekey, Driver refinement, Link safety and adoption consistency, their
+end-to-end composition, and the separate forward-secure statement-signature
+service.
 Those layers deliberately use different methods: computational games,
 inductive state invariants, refinement arguments and distributed-state
 consistency reasoning.
@@ -72,9 +73,9 @@ digest.
 | `definitions.tex` | Construction, experiments, freshness, games and core assumptions |
 | `theorems.tex` | Core lemmas, theorem and compromise corollaries |
 | `proofs.tex` | Game sequence, loss ledger, reductions and limitations |
-| `record.tex` | Reserved-export bridge, CHAIN argument and Channel theorem |
-| `rekey.tex` | Rekey combiner lemma, its collision charge, confirmation binding and rekey transition theorem |
-| `driverlink.tex` | Driver refinement, Link state premises, safety and adoption consistency |
+| `record.tex` | Reserved-export bridge, CHAIN argument, Channel theorem, and the admission key and channel instance identifier of the in-band rekey |
+| `rekey.tex` | Rekey combiner lemma, its collision charge, confirmation binding, rekey transition theorem, and the in-band rekey: its rekey input, the origin of its two messages and the four reveal cases |
+| `driverlink.tex` | Driver refinement, the bounds on a state holder that blocks in-band rekeys, Link state premises, safety and adoption consistency |
 | `statement.tex` | Evolving XMSS statement signatures, authoritative state, compromise and successor lineage |
 | `composition.tex` | End-to-end composition, the two loss ledgers, evidence scope and traceability |
 
@@ -105,6 +106,9 @@ This table is an index, not a second definition. The cited TeX label governs.
 | CHAIN | Record-chain backward-step lemma | `record.tex`, `ass:chain` |
 | REKEY | Either-input rekey combiner lemma, derived from HMAC-PRF and HASH; one collision charge per continuation | `rekey.tex`, `lem:rekey-combiner`, `lem:rekey-coll` |
 | Confirmation PRF | Rekey-confirmation interface | `rekey.tex`, `ass:confirmation` |
+| In-band random oracle | The in-band derivation as a second random oracle, the one model of both routes of the in-band rekey input: ML-KEM security on one, SDH-X25519 on the other | `rekey.tex`, `def:inband-kdf`, `lem:inband-input` |
+| In-band inner extraction | The inner SHA-384 compression of HKDF Extract under a public salt, keyed through the first 32 bytes of a 64-byte input; neither DPRF-SHA384 nor the 32-byte-root premise implies it and no diagnostic is given. It serves only a separate reading of the ML-KEM route without the random oracle; no result depends on it | `rekey.tex`, `ass:inband-extract`, `rem:inband-concrete` |
+| KSTATE-ib | In-band extension of the rekey state premise: order of checks, one in-band candidate, a signer outside the Channel's state | `rekey.tex`, "In-band rekey" |
 | Rollback-aware Session-root switch | Protocol-specific masked Session-root replacement under Restore, forks and reveals; assumed for the target's own terminal test | `driverlink.tex`, `ass:rb-switch` |
 | Rollback ideal-center mask coupling | Statistical alias gap between the ordinary/effective base pair in the two ideal centers; a general bound remains open | `driverlink.tex`, `lem:rb-leaf`; `proofs.tex`, `rem:rb-pq` |
 | MLINK-ROOT | Assumed fixed-family, final-route Link-base replacement in the forked-receiver experiment; conditionally reduced to rollback-aware Session-root switches, exporter PRF hops and an ideal-center mask-coupling term | `definitions.tex`, `def:rb`; `driverlink.tex`, `ass:mlink-root`, `lem:rb-leaf`, `lem:mlink-salted`; `proofs.tex`, `rem:rb-pq` |
@@ -120,7 +124,10 @@ in one core proof, the vector and secret-state compression gaps in the
 concrete classical proof, DPRF-SHA384 and the fixed inner compression
 premise for hidden 32-byte roots. The ideal-cipher diagnostics for the latter
 compression maps are supporting evidence, not concrete full-round or quantum
-bounds.
+bounds. The in-band rekey input adds a second random oracle on both of its
+routes. A separate reading of its ML-KEM route without that oracle uses the
+in-band inner extraction premise, for which the note gives no ideal-cipher
+diagnostic and on which no result depends.
 The operational and state premises include STORE, erasure, independent
 cryptographic randomness, the Driver refinement and the state predicates.
 The KEM population counts require a fixed horizon and enforced per-enrollment
@@ -159,43 +166,41 @@ independently and charge SHA-512 collision resistance before an injective
 representative constructor. The DH games take SDH-X25519 through an interface
 that is stronger on curve inputs and does not cover twist inputs, and
 DPRF-SHA384 with EXPAND and HASH through one composed PRF. A separate modular
-game proves one selected derived-key confidentiality path through DPRF-1,
-DPRF-2 and EXPAND. A repeated-query, multi-user game derives the aggregate
-core-KDF interface from that exact sequence against an explicit consistent
-ideal random-function table, with both the default and post-quantum
-libraries. A bounded bridge connects the sequence to one ML-KEM transcript,
-directional-key and first-record AEAD path. Another checked KDF
-equivalence starts at the chaining value and is applied by a selected
-Link-base game. That game exposes the actual siblings and permits a root
-reveal at different transcript fields under the same KEM ciphertext and
-chaining value. A separate witness executes both exact receiver takes and
-the off-family derivation. A second bounded leaf game with no selected-family
-reveal oracle adds a reusable pre-take image, an unavailable post-take image,
-the initiator's final claim and explicit successful-admission predicates. Its
-score exposes the Boolean bookkeeping decision as another output but does not gate or zero its
-bit-secrecy advantage. Its reachability, lifecycle and predicate companions
-check the prescribed fork and that bookkeeping, but do not turn the leaf into
-a reveal-aware masked secrecy game.
-Both games use deterministic public probes and one fixed PQ family. Five
-checked consumers use the PRK from each hidden uniform 32-byte root at one
-fixed point: the old-input and fresh-input rekey routes, rekey confirmation,
-a restored-Link route and Link salt trials. The producer
-and consumers of the Extract equivalence share both oracle bodies. The
-two-hop bound in `lem:extract32` counts the independent users and the
-reduction time at each application. The handwritten tuple reduction
-computes the outer map once per slot. CryptoVerif's inner reduction
-also budgets outer evaluations for repeated calls and the reference
-answer available on each handle. Aliases and repeated
-queries reuse one PRK. A Link base is switched before its salt expansions,
-with a later Extract switch for each distinct child slot. Concrete security
-of the two padded compression maps remains a premise. The replay and
-restored-fork games stop at abstract observations of the Link base, while the
-chaining-value KDF equivalence and its direct consumer start from a uniform
-secret; those games do not apply the zero-salt Extract interface. The
-rekey-confirmation game also takes the
-tag's expansion under that PRK as a deterministic unforgeable MAC; the note
-charges the tag to its CONF premise (`ass:confirmation`), and the MAC
-interface is implied by, not a mechanization of, that expansion PRF.
+game proves one selected derived-key confidentiality path through DPRF-1, DPRF-2
+and EXPAND. A repeated-query, multi-user game derives the aggregate core-KDF
+interface from that exact sequence against an explicit consistent ideal
+random-function table, with both the default and post-quantum libraries. A
+bounded bridge connects the sequence to one ML-KEM transcript, directional-key
+and first-record AEAD path. Another checked KDF equivalence starts at the
+chaining value and is applied by a selected Link-base game. That game exposes
+the actual siblings and permits a root reveal at different transcript fields
+under the same KEM ciphertext and chaining value. A separate witness executes
+both exact receiver takes and the off-family derivation. A second bounded leaf
+game with no selected-family reveal oracle adds a reusable pre-take image, an
+unavailable post-take image, the initiator's final claim and explicit
+successful-admission predicates. Its score exposes the Boolean bookkeeping
+decision as another output but does not gate or zero its bit-secrecy advantage.
+Its reachability, lifecycle and predicate companions check the prescribed fork
+and that bookkeeping, but do not turn the leaf into a reveal-aware masked
+secrecy game. Both games use deterministic public probes and one fixed PQ
+family. Six checked consumers use the PRK from each hidden uniform 32-byte root
+at one fixed point: the old-input and fresh-input rekey routes, rekey
+confirmation, the roots of the in-band admission game, a restored-Link route and
+Link salt trials. The producer and consumers of the Extract equivalence share
+both oracle bodies. The two-hop bound in `lem:extract32` counts the independent
+users and the reduction time at each application. The handwritten tuple
+reduction computes the outer map once per slot. CryptoVerif's inner reduction
+also budgets outer evaluations for repeated calls and the reference answer
+available on each handle. Aliases and repeated queries reuse one PRK. A Link
+base is switched before its salt expansions, with a later Extract switch for
+each distinct child slot. Concrete security of the two padded compression maps
+remains a premise. The replay and restored-fork games stop at abstract
+observations of the Link base, while the chaining-value KDF equivalence and its
+direct consumer start from a uniform secret; those games do not apply the
+zero-salt Extract interface. The rekey-confirmation game also takes the tag's
+expansion under that PRK as a deterministic unforgeable MAC; the note charges
+the tag to its CONF premise (`ass:confirmation`), and the MAC interface is
+implied by, not a mechanization of, that expansion PRF.
 [cryptoverif/README.md](../cryptoverif/README.md) says which game rests on
 which.
 
@@ -211,6 +216,7 @@ The theorem statements and bounds exist only in the TeX sources.
 | Session leaves and export separation | `theorems.tex`, `lem:first-record`, `lem:confirmation`, `lem:export` |
 | Record Channel and symmetric ratchet | `record.tex`, `thm:channel` |
 | Rekey composition and transition safety | `rekey.tex`, `thm:rekey` |
+| In-band rekey: rekey input, message origin, a holder of Channel state and the four reveal cases | `rekey.tex`, `lem:inband-input`, `lem:inband-origin`, `thm:inband`; `record.tex`, `lem:admit-sep`; `driverlink.tex`, `prop:inband-bounds` |
 | Driver refinement | `driverlink.tex`, `prop:driver` |
 | Link safety and adoption consistency | `driverlink.tex`, `thm:link-safety`, `lem:link-consistent` |
 | Whole-stack composition | `composition.tex`, `thm:end-to-end` |
@@ -240,6 +246,32 @@ the result it mechanizes.
   Restore. A separate bounded Link-base experiment covers one prescribed
   pre-take restore fork; it does not turn restored one-time state into
   monotonic state or prove the adaptive multi-life statement.
+- The in-band rekey argument is handwritten and conditional. Its rekey input
+  rests on ML-KEM security or on SDH-X25519, both with the in-band
+  derivation as a second random oracle, so that the two routes belong to one
+  experiment. The reading of the ML-KEM route without that oracle is a
+  separate statement that is never added to the X25519 route's.
+  The origin of an offer or an answer is a statement about the signing log
+  of the peer identity under the two in-band labels; it makes no claim about
+  a party that holds an identity key or can use an endpoint's signer. A
+  reveal of the active Channel state, a reveal of a pending value, use of
+  the signer and delay alone are four separate cases. Healing against a
+  holder of Channel state requires that the holder has neither identity key
+  and no use of either signer. Against such a holder that blocks frames the
+  note states the Driver's and the Link's bounds, not completion; a Link
+  with a signer also goes on receiving on a replaced channel for one rekey
+  timeout counted as the note states, which a clock before the zero time, Go's
+  `time.Time{}` at the start of the year 1 UTC, can lengthen without bound, and
+  that a rebuilt or newly adopted channel is out of the holder's reach rests on
+  the replacement handshake's own freshness. Four CryptoVerif games check
+  selected steps of the argument, under the interfaces their README names: the
+  rekey input at both endpoints of an exchange on each route, with a perfectly
+  correct ML-KEM and an injective transcript hash, and on the X25519 route with
+  a Gap-DH interface for a group of prime order and curve inputs only; the
+  admission key and the channel instance identifier; and the origin of the two
+  messages. One ProVerif model keeps the four cases apart as structural checks
+  in its ideal symbolic setting, with the Channel's root taken as given. No TLA+
+  model contains the exchange, and the argument is for a classical adversary.
 - Driver and Link are not mechanically refined from the Go implementation.
   Their executable tests, simulations and symbolic models are supporting
   evidence, not a proof of code equivalence.

@@ -9,6 +9,11 @@
 #
 # Usage: formal/proverif/check.sh   (untyped; proverif on PATH, or set PROVERIF)
 #        FORMAL_TYPED=1 formal/proverif/check.sh
+#
+# FORMAL_SKIP names models, by file name and separated by spaces, that the run
+# leaves out and reports as skipped; the static checks cover them. It is for the
+# models that do not finish as whole inputs, which replay.py runs query by
+# query: FORMAL_SKIP="auth.pv envelopecross.pv unconfirmed.pv".
 
 set -u
 cd "$(dirname "$0")" || exit 2
@@ -147,7 +152,37 @@ for model in $envelope_models; do
 	fi
 done
 
+# The run below leaves out a model whose file name stands in FORMAL_SKIP
+# between spaces. Anything else in the variable would leave nothing out, so it
+# is refused: a character other than a space and those of a plain file name
+# (no path, tab, newline or pattern), and a name that is not, letter for
+# letter, one of the names the run takes.
+case "${FORMAL_SKIP:-}" in
+*[!" "A-Za-z0-9_.-]*)
+	echo "ERROR: FORMAL_SKIP takes the file names of models, separated by spaces"
+	exit 2
+	;;
+esac
+for skipped in ${FORMAL_SKIP:-}; do
+	listed=0
+	for known in *.pv; do
+		if [ "$known" = "$skipped" ]; then
+			listed=1
+		fi
+	done
+	if [ "$listed" -eq 0 ]; then
+		echo "ERROR: FORMAL_SKIP names $skipped, which is not a model in this directory"
+		exit 2
+	fi
+done
+
 for model in *.pv; do
+	case " ${FORMAL_SKIP:-} " in
+	*" $model "*)
+		echo "skip  $model: named in FORMAL_SKIP"
+		continue
+		;;
+	esac
 	want=$(grep '^(\* expect: ' "$model" | sed 's/^(\* expect: //; s/ \*)$//')
 	log="$logs/${model%.pv}.log"
 	input=$model

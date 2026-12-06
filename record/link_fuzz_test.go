@@ -44,8 +44,21 @@ import (
 // Whether a direction is stopped is read from the two Links, and whether a
 // cut or a delay that shrank touched its records is kept from the script: a
 // direction that is stopped with neither fails the run.
+//
+// A script that begins with linkHostileInband runs between two Links with a
+// Signer, whose channels rekey in-band, and the rest of it is the script.
+// There an in-band frame nobody made, of a Link's length or one byte off and
+// for any tag, costs no signature verification and no X25519 or ML-KEM work.
 func linkHostile(t *testing.T, script []byte) {
-	n := upLinkSim(t)
+	var n *linkSim
+	var work *inbandWork
+	if len(script) > 0 && script[0] == linkHostileInband {
+		script = script[1:]
+		work = countInbandWork(t)
+		n = inbandSim(t, nil)
+	} else {
+		n = upLinkSim(t)
+	}
 	victim, peer := n.a, n.b
 	var genuine [][]byte
 	n.sent = func(f *simFrame) {
@@ -340,7 +353,7 @@ func linkHostile(t *testing.T, script []byte) {
 			}
 		case 10: // a rekey, if the channel's initiator may start one
 			_ = n.rekey()
-		case 11: // the peer restarts, or the path is cut or comes back
+		case 11: // a restart of the peer, a cut or its end, an in-band forgery
 			switch next() % 8 {
 			case 0:
 				n.boot(peer)
@@ -350,6 +363,32 @@ func linkHostile(t *testing.T, script []byte) {
 					silence = &quiet{tag: s.Tag, epoch: s.Epoch, next: s.NextSequence, opened: victim.opened}
 				} else {
 					silence = nil
+				}
+			case 2:
+				// An offer or an answer of a Link's length, one byte short or
+				// one byte long, for any tag, filled from the script.
+				tag := tagOf(next())
+				shape := next()
+				kind := frameInbandOffer
+				if shape&4 != 0 {
+					kind = frameInbandAnswer
+				}
+				frame := make([]byte, ChannelTagSize+inbandDriverFrameSize+int(shape%3)-1)
+				copy(frame, tag[:])
+				frame[ChannelTagSize] = kind
+				if fill := take(16); len(fill) > 0 {
+					for i := ChannelTagSize + 1; i < len(frame); i++ {
+						frame[i] = fill[i%len(fill)]
+					}
+				}
+				var verifications, publicKey int64
+				if work != nil {
+					verifications, publicKey = work.verifications.Load(), work.publicKey.Load()
+				}
+				forge("an in-band frame nobody made", frame)
+				if work != nil && (work.verifications.Load() != verifications || work.publicKey.Load() != publicKey) {
+					t.Fatalf("an in-band frame nobody made of %d bytes, kind %#x: %d verifications and %d public-key operations",
+						len(frame), kind, work.verifications.Load()-verifications, work.publicKey.Load()-publicKey)
 				}
 			}
 		case 12: // the victim's application probes; a refusal starts nothing
@@ -504,7 +543,22 @@ func linkHostile(t *testing.T, script []byte) {
 	n.exchange("after the hostile input")
 }
 
+// linkHostileInband begins a script that runs between two Links with a
+// Signer (linkHostile).
+const linkHostileInband = 0xff
+
 func FuzzLinkHostilePeer(f *testing.F) {
+	// inband is a step that gives the victim an in-band frame nobody made:
+	// for the tag the choice names (linkHostile, tagOf), followed by the
+	// bytes of an unknown tag where the choice is 2, of the shape named,
+	// filled with the byte given.
+	inband := func(choice byte, unknown []byte, shape, fill byte) []byte {
+		step := append([]byte{11, 2, choice}, unknown...)
+		return append(step, append([]byte{shape}, bytes.Repeat([]byte{fill}, 16)...)...)
+	}
+	// talking is a run of genuine traffic both ways long enough for an
+	// in-band rekey to come due: about two minutes and ten seconds.
+	talking := bytes.Repeat([]byte{8, 9, 7, 47}, 11)
 	// ahead is a step that gives the victim a frame nobody sealed, under the
 	// tag of its channel, with the header of a record far ahead in the
 	// direction named.
@@ -581,6 +635,34 @@ func FuzzLinkHostilePeer(f *testing.F) {
 			bytes.Repeat([]byte{'B'}, 94),
 			[]byte{'1', '#', '1', '#', 0, 0, 0x10, 0, '1', '!', '1'},
 		),
+		// Between two Links with a Signer: in-band frames nobody made, of a
+		// Link's length and one byte off, offers and answers, for the
+		// channel in use, for a tag nobody holds, for a candidate that a
+		// handshake of the peer's made and for the victim's own attempt
+		// after a restart. None costs a verification or public-key work.
+		slices.Concat([]byte{linkHostileInband},
+			inband(0, nil, 1, 0x11), inband(0, nil, 0, 0x22), inband(0, nil, 2, 0x33),
+			inband(0, nil, 4, 0x44), inband(0, nil, 6, 0x55), inband(0, nil, 5, 0x66)),
+		slices.Concat([]byte{linkHostileInband},
+			inband(2, []byte{0xee, 1, 2, 3, 4, 5, 6, 7}, 1, 0x77), inband(2, []byte{0xee, 1, 2, 3, 4, 5, 6, 7}, 4, 0x88)),
+		slices.Concat([]byte{linkHostileInband, 18, 0}, inband(5, nil, 1, 0x99), inband(5, nil, 4, 0xaa), []byte{7, 8}),
+		slices.Concat([]byte{linkHostileInband, 17, 0}, inband(4, nil, 1, 0xbb), inband(4, nil, 4, 0xcc), []byte{7, 47}),
+		// Traffic until an in-band rekey has run, then its genuine frames
+		// again, under the other tags, with a bit changed and cut short, and
+		// in-band frames nobody made for the channel of the new epoch.
+		slices.Concat([]byte{linkHostileInband}, talking,
+			[]byte{2, 0, 2, 1, 2, 2, 15, 0, 2, 15, 1, 5, 1, 0, 3, 3, 1, 3},
+			inband(0, nil, 1, 0xdd), inband(0, nil, 4, 0xee), []byte{7, 40}),
+		// The same with a candidate held and the path cut while the rekey
+		// comes due.
+		slices.Concat([]byte{linkHostileInband, 18, 0}, talking[:20], []byte{11, 1}, talking[20:],
+			[]byte{11, 1, 15, 5, 3, 15, 5, 4}, inband(5, nil, 1, 0x12), []byte{7, 47, 7, 47}),
+		// Traffic, then a rekey from a handshake that times out while an
+		// in-band rekey is due: the Tick that aborts the one starts the
+		// other, and leaves nothing due.
+		[]byte("\xff\x12\x00\b\t\a/\b\t\a\x7f\b\t\a/\b\t\a/\b\t\a/\v\x01\b\t\a/\b\t\a/\b\t\t\a/\b\t\a/\b\a\xed\b\t\a" +
+			"\xcb\xc7-f\x84 x\xb5;\xd5\xff^;\xba\x9f\x9f\xe1\xdb\xd5\xcfJ\xee{@\xea\x9c\xd2\xd4\xa4\x14{/\b\t\a/\b\t\a/" +
+			"\v\x01\x0f\x05\x03\x0f\x05\x04\v\x02\x05\x01\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\x12\a/\a/"),
 	} {
 		f.Add(script)
 	}
@@ -650,6 +732,10 @@ func TestLinkHostilePeerRandomScripts(t *testing.T) {
 		script := make([]byte, 40+rng.IntN(260))
 		for j := range script {
 			script[j] = byte(rng.Uint32())
+		}
+		// One script in four runs between two Links with a Signer.
+		if i%4 == 3 {
+			script[0] = linkHostileInband
 		}
 		t.Run(fmt.Sprintf("script %d", i), func(t *testing.T) { linkHostile(t, script) })
 	}

@@ -37,7 +37,7 @@ func TestEventsAreEncodedAsTheirNames(t *testing.T) {
 	}
 	// Every event that has a name is written as one. The last of each list
 	// is named here, so that an event added after it is noticed.
-	if LinkEvent(linkEvents-1) != LinkRecovered || DriverEvent(driverEvents-1) != DriverRebuildRequired {
+	if LinkEvent(linkEvents-1) != LinkInbandRekeyAborted || DriverEvent(driverEvents-1) != DriverInbandRekeyAborted {
 		t.Fatal("an event was added after the last one this test knows")
 	}
 	for e := LinkNoEvent; e < linkEvents; e++ {
@@ -172,6 +172,8 @@ func TestEventNamesAreFixed(t *testing.T) {
 		{LinkLossUnknown, "loss unknown"},
 		{LinkLossAnomaly, "loss anomaly"},
 		{LinkRecovered, "recovered"},
+		{LinkInbandRekeyCompleted, "in-band rekey completed"},
+		{LinkInbandRekeyAborted, "in-band rekey aborted"},
 	}
 	if len(links) != int(linkEvents) {
 		t.Fatalf("the table names %d LinkEvents and there are %d", len(links), linkEvents)
@@ -197,6 +199,8 @@ func TestEventNamesAreFixed(t *testing.T) {
 		{DriverRekeyCompleted, "rekey completed"},
 		{DriverRekeyAborted, "rekey aborted"},
 		{DriverRebuildRequired, "rebuild required"},
+		{DriverInbandRekeyCompleted, "in-band rekey completed"},
+		{DriverInbandRekeyAborted, "in-band rekey aborted"},
 	}
 	if len(drivers) != int(driverEvents) {
 		t.Fatalf("the table names %d DriverEvents and there are %d", len(drivers), driverEvents)

@@ -1,0 +1,491 @@
+(* expect: true true true true true true true true true true true true true false false false false false false false false false false false false false false false false false false false false false false false *)
+(* SPDX-License-Identifier: Apache-2.0 *)
+
+(* The identity-signed in-band rekey of SPEC section 11, and the channel
+   that replaces one (SPEC section 13: the identity check and the seek after
+   rekeys that abort).
+
+   A Channel is a fresh epoch-0 root that one initiator and one responder
+   hold, with a public binding. How the two came to hold it, and that the
+   identities they verify against are those of the handshake it came from,
+   is auth.pv's and is assumed. From the root come the two chain keys of the
+   epoch, the carried rekey secret, the admission key and the channel
+   instance identifier, which is public.
+
+   Exchange. The initiator draws an X25519 scalar and an ML-KEM key pair and
+   builds the offer core (next epoch, attempt, X25519 value, ML-KEM key). It
+   signs (offer label, binding, instance identifier, core) with its identity
+   and adds the admission tag, a keyed function of the current admission
+   key, the offer's tag label, the core and the signature. The responder
+   checks the tag, then the epoch, then the signature against the
+   initiator's identity; it encapsulates, draws its own scalar, builds the
+   answer core (next epoch, attempt, X25519 value, ciphertext) and signs
+   (answer label, binding, instance identifier, offer core, answer core).
+   The initiator checks the answer's tag, its epoch and attempt, and its
+   signature over the offer core it holds, and only then decapsulates. Both
+   derive
+
+     transcript  = sha(transcript label, binding, instance identifier,
+                       next epoch, attempt, offer core, answer core)
+     rekey input = ibinput(transcript, ML-KEM secret, X25519 secret)
+
+   and from the carried rekey secret and that input the next epoch's root
+   and next carried secret, as record.pv and rekeyconfirm.pv do from a
+   handshake's root. The confirmation and the reply are theirs: the
+   initiator sends (attempt, tag for its direction), the responder commits
+   when that tag matches and replies with the tag for its own, the initiator
+   activates on that reply and seals a record of the next epoch, and the
+   responder enters the epoch when that record opens and seals one in its
+   direction. A value sealed under the next carried rekey secret stands for
+   the secrecy of that secret.
+
+   A core is a plain tuple, an offer's and an answer's of one shape, as the
+   two have one layout in bytes: what keeps them apart is the label under
+   each tag and, under each signature, the label and the number of fields.
+   The number of fields alone keeps the two signed inputs apart, so the
+   model does not test the separation the two signature labels give; it
+   does test the two tag labels. The attacker chooses every attempt number.
+   An endpoint runs any number of offers and answers toward one next epoch.
+   Everything travels on the public channel.
+
+   Fresh values. An offer's secrets and the record nonces are named by their
+   session alone, and an answer's scalar and encapsulation randomness by the
+   offer core they answer as well. This is how the tool tells fresh values
+   apart and changes no behaviour: with an answer's secrets named by the
+   session alone the solver merges two offers received in one session and
+   cannot rebuild the trace of query 16.
+
+   Sound simplifications, each of which only adds behaviour: a responder
+   answers a repeated offer anew, and any number of offers at once; neither
+   endpoint orders attempts, limits candidates or bounds failed
+   verifications; an initiator has any number of offers outstanding. An
+   initiator reads answers to an offer one after another, so that an answer
+   which fails a check leaves the offer outstanding, as the implementation
+   does; it may also complete one offer on more than one answer. The signer
+   oracle signs an answer input whose offer core and answer core are chosen
+   independently, where the signer of package ake refuses an answer core of
+   another epoch or attempt than its offer core.
+
+   Not modelled: the attempt order and superseding (rekeyprocedure.pv has
+   them for a handshake's candidates), the limits of a Driver, timers,
+   aborts, the grace counter, erasure, positions beyond the first, skipped
+   and look-ahead keys, the refusal of a non-canonical or small-order X25519
+   value, the lengths of the frames, and the handshake that makes a channel.
+
+   Instances, told apart by the first event argument.
+     caseNoState    the attacker holds both identity keys and receives the
+                    secrets of every offer (the X25519 scalar and the ML-KEM
+                    decapsulation key) and of every answer (the X25519
+                    scalar and the encapsulation randomness), and nothing of
+                    the Channel
+     caseHolder     two Channels of one pair of identities with one binding;
+                    the attacker holds the active state of both: the chain
+                    keys, the carried rekey secret and the admission key
+     caseSigner     one Channel whose active state the attacker holds, and
+                    the attacker has the use of the initiator's in-band
+                    signer, which signs an offer or an answer input of its
+                    choice and nothing else (control)
+     caseCandidate  the two endpoints ran one exchange without the attacker,
+                    which received its two frames, and follow it; the
+                    attacker holds the active state of epoch 0 and the whole
+                    candidate of that transition, its epoch root and its
+                    carried rekey secret; the exchange the attacker
+                    schedules is the one toward epoch 2
+     caseRoot       as caseCandidate with the candidate's epoch root alone,
+                    without its carried rekey secret, and the attacker
+                    receives the secrets of every offer and answer of the
+                    exchange after it
+     caseWhole      the whole candidate and those secrets (control)
+     caseReplaced   a Channel and the one that replaces it, of one pair of
+                    identities with one binding: the attacker holds the
+                    active state of the replaced Channel, receives the
+                    secrets of its every offer and answer and has the use of
+                    both endpoints' in-band signers; of the replacing
+                    Channel, whose root is a fresh value the two endpoints
+                    hold, it holds nothing *)
+
+const recI2R, recR2I, recEpoch0, recEpoch1, recEpoch2, recSeq0: bitstring.
+const recAttempt1: bitstring.
+const lblOfferSig, lblAnswerSig, lblOfferTag, lblAnswerTag: bitstring.
+const lblTranscript, lblCarriedProbe: bitstring.
+const caseNoState, caseHolder, caseSigner: bitstring.
+const caseCandidate, caseRoot, caseWhole, caseReplaced: bitstring.
+
+fun recroot(bitstring): key [private].
+fun recrekeychain(key): key.
+fun recrekeyroot(key, key, bitstring): key.
+fun recrekeynext(key, key, bitstring): key.
+fun recconfirm(key, bitstring, bitstring, bitstring): bitstring.
+fun reckey(key, bitstring, bitstring): key.
+fun recmsg(key): key.
+fun ibadmit(key, bitstring, bitstring): key.
+fun ibinstance(key, bitstring): bitstring.
+fun ibtag(key, bitstring): bitstring.
+fun ibinput(bitstring, bitstring, G): key.
+
+free dataNoState, carriedNoState: bitstring [private].
+free dataHolder, carriedHolder, oldHolder: bitstring [private].
+free dataSigner: bitstring [private].
+free dataCandidate, firstCandidate: bitstring [private].
+free dataRoot, firstRoot: bitstring [private].
+free dataWhole: bitstring [private].
+free dataReplaced, freshReplaced: bitstring [private].
+
+event OfferFramed(bitstring, bitstring, bitstring).
+event OfferAdmitted(bitstring, bitstring, bitstring).
+event OfferVerifying(bitstring, bitstring, bitstring).
+event AnswerFramed(bitstring, bitstring, bitstring).
+event AnswerAdmitted(bitstring, bitstring, bitstring).
+event OfferSigned(bitstring, pkey, bitstring, bitstring, bitstring).
+event OfferAccepted(bitstring, pkey, bitstring, bitstring, bitstring).
+event AnswerSigned(bitstring, pkey, bitstring, bitstring, bitstring,
+                   bitstring).
+event AnswerAccepted(bitstring, pkey, bitstring, bitstring, bitstring,
+                     bitstring).
+event RekeyCommitted(bitstring, key, bitstring).
+event RekeyActivated(bitstring, key, bitstring).
+event ResponderOpened(bitstring, bitstring, bitstring).
+event InitiatorOpened(bitstring, bitstring, bitstring).
+
+(* Without the Channel's state. The records of the next epoch and its
+   carried rekey secret stay secret from a party that holds both identity
+   keys and the secrets of every offer and every answer: the carried rekey
+   secret of the current epoch alone hides them. *)
+query attacker(dataNoState).
+query attacker(carriedNoState).
+(* Such a party makes no frame that passes the admission tag: an endpoint
+   reaches its signature check only for a frame its peer made. *)
+query o: bitstring, s: bitstring;
+  event(OfferAdmitted(caseNoState, o, s))
+  ==> event(OfferFramed(caseNoState, o, s)).
+query a: bitstring, s: bitstring;
+  event(AnswerAdmitted(caseNoState, a, s))
+  ==> event(AnswerFramed(caseNoState, a, s)).
+
+(* A holder of the active state, with neither identity key and no use of a
+   signer, active on the path. The next epoch of an in-band rekey that
+   completes is out of its reach. *)
+query attacker(dataHolder).
+query attacker(carriedHolder).
+(* It makes neither end accept a message of its own, nor one of the other
+   Channel: an offer the responder accepts was signed by an offer call of
+   the initiator for this binding, instance identifier and core, and an
+   answer the initiator accepts by an answer call of the responder for this
+   binding, identifier, offer core and answer core. *)
+query p: pkey, b: bitstring, i: bitstring, o: bitstring;
+  event(OfferAccepted(caseHolder, p, b, i, o))
+  ==> event(OfferSigned(caseHolder, p, b, i, o)).
+query p: pkey, b: bitstring, i: bitstring, o: bitstring, a: bitstring;
+  event(AnswerAccepted(caseHolder, p, b, i, o, a))
+  ==> event(AnswerSigned(caseHolder, p, b, i, o, a)).
+(* The initiator activates only a transition the responder committed to,
+   under the same attempt number. *)
+query r: key, n: bitstring;
+  event(RekeyActivated(caseHolder, r, n))
+  ==> event(RekeyCommitted(caseHolder, r, n)).
+
+(* A pending value of a transition that both endpoints follow. With the
+   whole candidate of epoch 1 disclosed, the epoch after a further in-band
+   rekey is secret again. *)
+query attacker(dataCandidate).
+(* With the candidate's epoch root alone, that epoch stays secret also when
+   the secrets of every offer and answer of the further rekey are disclosed:
+   the root does not give the candidate's carried rekey secret. *)
+query attacker(dataRoot).
+
+(* The Channel that replaces one, given a replacement. A record of its first
+   epoch, and one of the epoch after an in-band rekey of its own, stay
+   secret from a party that holds the replaced Channel's state and the
+   secrets of its exchanges and has the use of both in-band signers. *)
+query attacker(freshReplaced).
+query attacker(dataReplaced).
+
+(* Controls. The holder reads the epoch whose state it holds. *)
+query attacker(oldHolder).
+(* The holder computes admission tags: a frame of its own making passes the
+   tag and the epoch check and reaches the responder's signature check,
+   where queries 7 and 8 say it stops. *)
+query o: bitstring, s: bitstring;
+  event(OfferVerifying(caseHolder, o, s))
+  ==> event(OfferFramed(caseHolder, o, s)).
+(* With the use of the initiator's in-band signer as well, the holder makes
+   an offer the responder accepts and reads the next epoch. *)
+query attacker(dataSigner).
+query p: pkey, b: bitstring, i: bitstring, o: bitstring;
+  event(OfferAccepted(caseSigner, p, b, i, o))
+  ==> event(OfferSigned(caseSigner, p, b, i, o)).
+(* The disclosed candidate's own epoch is read, with the whole candidate and
+   with its root alone. *)
+query attacker(firstCandidate).
+query attacker(firstRoot).
+(* The whole candidate and the secrets of the further exchange give the
+   epoch after it. *)
+query attacker(dataWhole).
+
+(* Reachability guards. In each instance whose secrecy queries hold, the
+   record that carries the secret opens at its receiver, at both endpoints
+   for a record of the next epoch; and the premise of every correspondence
+   above is reachable. *)
+query event(ResponderOpened(caseNoState, recEpoch1, dataNoState)).
+query event(InitiatorOpened(caseNoState, recEpoch1, dataNoState)).
+query o: bitstring, s: bitstring; event(OfferAdmitted(caseNoState, o, s)).
+query a: bitstring, s: bitstring; event(AnswerAdmitted(caseNoState, a, s)).
+query event(ResponderOpened(caseHolder, recEpoch1, dataHolder)).
+query event(InitiatorOpened(caseHolder, recEpoch1, dataHolder)).
+query p: pkey, b: bitstring, i: bitstring, o: bitstring;
+  event(OfferAccepted(caseHolder, p, b, i, o)).
+query p: pkey, b: bitstring, i: bitstring, o: bitstring, a: bitstring;
+  event(AnswerAccepted(caseHolder, p, b, i, o, a)).
+query r: key, n: bitstring; event(RekeyActivated(caseHolder, r, n)).
+query event(ResponderOpened(caseCandidate, recEpoch2, dataCandidate)).
+query event(InitiatorOpened(caseCandidate, recEpoch2, dataCandidate)).
+query event(ResponderOpened(caseRoot, recEpoch2, dataRoot)).
+query event(InitiatorOpened(caseRoot, recEpoch2, dataRoot)).
+query event(ResponderOpened(caseReplaced, recEpoch0, freshReplaced)).
+query event(ResponderOpened(caseReplaced, recEpoch1, dataReplaced)).
+query event(InitiatorOpened(caseReplaced, recEpoch1, dataReplaced)).
+
+(* The channel initiator's side of one exchange toward the epoch named. *)
+let InbandInitiator(kase: bitstring, epoch: bitstring, ikI: identity,
+                    pkR: pkey, b: bitstring, cid: bitstring, admit: key,
+                    carried: key, leak: bool, data: bitstring,
+                    probe: bitstring) =
+  new xi[]: exponent;
+  new dk[]: kemsk;
+  new iv[]: nonce;
+  new ivp[]: nonce;
+  in(c, n: bitstring);
+  let ek = kempkof(dk) in
+  let o = (epoch, n, exp(g, xi), ek) in
+  event OfferSigned(kase, publicOf(ikI), b, cid, o);
+  let sigO = sign((lblOfferSig, b, cid, o), ikI) in
+  event OfferFramed(kase, o, sigO);
+  out(c, (o, sigO, ibtag(admit, (lblOfferTag, o, sigO))));
+  (
+    (if leak = true then out(c, (xi, dk)))
+  |
+    (
+      ! in(c, (a: bitstring, sigA: bitstring, tagA: bitstring));
+      if tagA = ibtag(admit, (lblAnswerTag, a, sigA)) then
+      event AnswerAdmitted(kase, a, sigA);
+      let (=epoch, =n, xpubR: G, ct: kemct) = a in
+      if verify(sigA, (lblAnswerSig, b, cid, o, a), pkR) = true then
+      event AnswerAccepted(kase, pkR, b, cid, o, a);
+      let ssK = kemss(kemdec(dk, ct), ek) in
+      let ssX = exp(xpubR, xi) in
+      let input = ibinput(sha((lblTranscript, b, cid, epoch, n, o, a)), ssK,
+                          ssX) in
+      let root = recrekeyroot(carried, input, epoch) in
+      let next = recrekeynext(carried, input, epoch) in
+      out(c, (n, recconfirm(root, epoch, n, recI2R)));
+      in(c, reply: bitstring);
+      if reply = recconfirm(root, epoch, n, recR2I) then
+      event RekeyActivated(kase, root, n);
+      out(c, (iv, aenc(recmsg(reckey(root, recI2R, epoch)), iv,
+                       (recI2R, epoch, recSeq0), data),
+              ivp, aenc(next, ivp, lblCarriedProbe, probe)));
+      in(c, (ivr: nonce, xr: bitstring));
+      let m = adec(recmsg(reckey(root, recR2I, epoch)), ivr,
+                   (recR2I, epoch, recSeq0), xr) in
+      event InitiatorOpened(kase, epoch, m)
+    )
+  ).
+
+(* The channel responder's side. *)
+let InbandResponder(kase: bitstring, epoch: bitstring, ikR: identity,
+                    pkI: pkey, b: bitstring, cid: bitstring, admit: key,
+                    carried: key, leak: bool, data: bitstring,
+                    probe: bitstring) =
+  new iv[]: nonce;
+  new ivp[]: nonce;
+  in(c, (o: bitstring, sigO: bitstring, tagO: bitstring));
+  if tagO = ibtag(admit, (lblOfferTag, o, sigO)) then
+  event OfferAdmitted(kase, o, sigO);
+  let (=epoch, n: bitstring, xpubI: G, ek: kempk) = o in
+  event OfferVerifying(kase, o, sigO);
+  if verify(sigO, (lblOfferSig, b, cid, o), pkI) = true then
+  event OfferAccepted(kase, pkI, b, cid, o);
+  new xr[o]: exponent;
+  new r[o]: bitstring;
+  let ct = kemenc(ek, r) in
+  let ssK = kemss(r, ek) in
+  let ssX = exp(xpubI, xr) in
+  let a = (epoch, n, exp(g, xr), ct) in
+  let input = ibinput(sha((lblTranscript, b, cid, epoch, n, o, a)), ssK, ssX) in
+  let root = recrekeyroot(carried, input, epoch) in
+  let next = recrekeynext(carried, input, epoch) in
+  event AnswerSigned(kase, publicOf(ikR), b, cid, o, a);
+  let sigA = sign((lblAnswerSig, b, cid, o, a), ikR) in
+  event AnswerFramed(kase, a, sigA);
+  out(c, (a, sigA, ibtag(admit, (lblAnswerTag, a, sigA))));
+  (
+    (if leak = true then out(c, (xr, r)))
+  |
+    (
+      in(c, (=n, conf: bitstring));
+      if conf = recconfirm(root, epoch, n, recI2R) then
+      event RekeyCommitted(kase, root, n);
+      out(c, recconfirm(root, epoch, n, recR2I));
+      in(c, (ivi: nonce, xi: bitstring));
+      let m = adec(recmsg(reckey(root, recI2R, epoch)), ivi,
+                   (recI2R, epoch, recSeq0), xi) in
+      event ResponderOpened(kase, epoch, m);
+      out(c, (iv, aenc(recmsg(reckey(root, recR2I, epoch)), iv,
+                       (recR2I, epoch, recSeq0), data),
+              ivp, aenc(next, ivp, lblCarriedProbe, probe)))
+    )
+  ).
+
+let Exchange(kase: bitstring, epoch: bitstring, ikI: identity, ikR: identity,
+             b: bitstring, cid: bitstring, admit: key, carried: key,
+             leak: bool, data: bitstring, probe: bitstring) =
+  let pkI = publicOf(ikI) in
+  let pkR = publicOf(ikR) in
+    (! InbandInitiator(kase, epoch, ikI, pkR, b, cid, admit, carried, leak,
+                       data, probe))
+  | (! InbandResponder(kase, epoch, ikR, pkI, b, cid, admit, carried, leak,
+                       data, probe)).
+
+(* The use of an identity's in-band signer without its key: it signs an
+   offer input or an answer input whose every field the caller chose, and
+   nothing else. *)
+let InbandSigner(ik: identity) =
+    (! in(c, (sb: bitstring, si: bitstring, so: bitstring));
+       out(c, sign((lblOfferSig, sb, si, so), ik)))
+  | (! in(c, (tb: bitstring, ti: bitstring, to: bitstring, ta: bitstring));
+       out(c, sign((lblAnswerSig, tb, ti, to, ta), ik))).
+
+(* A Channel on epoch 0 between two identities, with one record of that
+   epoch, and the exchange toward epoch 1. With state set the attacker
+   receives the active state. *)
+let Channel(kase: bitstring, ikI: identity, ikR: identity, b: bitstring,
+            state: bool, leak: bool, data: bitstring, probe: bitstring,
+            old: bitstring) =
+  new seed: bitstring;
+  new iv0: nonce;
+  let root0 = recroot(seed) in
+  let cid = ibinstance(root0, b) in
+  let carried0 = recrekeychain(root0) in
+  let admit0 = ibadmit(root0, b, recEpoch0) in
+  let i2r0 = reckey(root0, recI2R, recEpoch0) in
+  let r2i0 = reckey(root0, recR2I, recEpoch0) in
+  out(c, (cid, iv0,
+          aenc(recmsg(i2r0), iv0, (recI2R, recEpoch0, recSeq0), old)));
+  (
+    Exchange(kase, recEpoch1, ikI, ikR, b, cid, admit0, carried0, leak, data,
+             probe)
+  | (! in(c, (ivo: nonce, xo: bitstring));
+       let m = adec(recmsg(i2r0), ivo, (recI2R, recEpoch0, recSeq0), xo) in
+       event ResponderOpened(kase, recEpoch0, m))
+  | (if state = true then out(c, (i2r0, r2i0, carried0, admit0)))
+  ).
+
+(* One Channel. With keys set the attacker receives both identity keys, and
+   with signer set it has the use of the initiator's in-band signer. *)
+let OneChannel(kase: bitstring, state: bool, keys: bool, leak: bool,
+               signer: bool, data: bitstring, probe: bitstring,
+               old: bitstring) =
+  new mlI: mlsecret; new edI: edsecret; new xI: exponent;
+  let ikI = privateIdentity(mlI, edI, xI) in
+  new mlR: mlsecret; new edR: edsecret; new xR: exponent;
+  let ikR = privateIdentity(mlR, edR, xR) in
+  new b: bitstring;
+  out(c, (publicOf(ikI), publicOf(ikR), b));
+  (
+    Channel(kase, ikI, ikR, b, state, leak, data, probe, old)
+  | (if keys = true then out(c, (ikI, ikR)))
+  | (if signer = true then InbandSigner(ikI))
+  ).
+
+(* Two Channels of one pair of identities with one binding, as the Channels
+   of two handshakes of a pair are. The attacker holds the active state of
+   both. *)
+let TwoChannels(kase: bitstring, data: bitstring, probe: bitstring,
+                old: bitstring) =
+  new mlI: mlsecret; new edI: edsecret; new xI: exponent;
+  let ikI = privateIdentity(mlI, edI, xI) in
+  new mlR: mlsecret; new edR: edsecret; new xR: exponent;
+  let ikR = privateIdentity(mlR, edR, xR) in
+  new b: bitstring;
+  out(c, (publicOf(ikI), publicOf(ikR), b));
+  (
+    Channel(kase, ikI, ikR, b, true, false, data, probe, old)
+  | Channel(kase, ikI, ikR, b, true, false, data, probe, old)
+  ).
+
+(* A Channel and the one that replaces it. Of the first the attacker holds
+   the active state and the secrets of every exchange, and it has the use of
+   both in-band signers. The second is keyed with a fresh root. *)
+let Replaced(kase: bitstring, data: bitstring, fresh: bitstring) =
+  new mlI: mlsecret; new edI: edsecret; new xI: exponent;
+  let ikI = privateIdentity(mlI, edI, xI) in
+  new mlR: mlsecret; new edR: edsecret; new xR: exponent;
+  let ikR = privateIdentity(mlR, edR, xR) in
+  new b: bitstring;
+  out(c, (publicOf(ikI), publicOf(ikR), b));
+  (
+    Channel(kase, ikI, ikR, b, true, true, pubPayload, pubPayload, pubPayload)
+  | Channel(kase, ikI, ikR, b, false, false, data, pubPayload, fresh)
+  | InbandSigner(ikI)
+  | InbandSigner(ikR)
+  ).
+
+(* A Channel whose two endpoints completed one in-band exchange, with one
+   record of epoch 1, and the exchange toward epoch 2. The first exchange is
+   run once, honestly and in one step: the endpoints draw its secrets, sign
+   its two cores and derive its rekey input from its transcript and its two
+   shared secrets, and the attacker receives both frames and takes no part.
+   The attacker holds the active state of epoch 0 and the root of epoch 1,
+   which gives that epoch's chain keys, admission key and confirmation
+   values; with whole set it also holds the carried rekey secret of epoch
+   1. *)
+let SecondTransition(kase: bitstring, whole: bool, leak: bool,
+                     data: bitstring, first: bitstring) =
+  new mlI: mlsecret; new edI: edsecret; new xI: exponent;
+  let ikI = privateIdentity(mlI, edI, xI) in
+  new mlR: mlsecret; new edR: edsecret; new xR: exponent;
+  let ikR = privateIdentity(mlR, edR, xR) in
+  new seed: bitstring;
+  new b: bitstring;
+  new x1: exponent; new dk1: kemsk; new y1: exponent; new r1: bitstring;
+  new iv1: nonce;
+  let root0 = recroot(seed) in
+  let cid = ibinstance(root0, b) in
+  let carried0 = recrekeychain(root0) in
+  let admit0 = ibadmit(root0, b, recEpoch0) in
+  let ek1 = kempkof(dk1) in
+  let o1 = (recEpoch1, recAttempt1, exp(g, x1), ek1) in
+  let a1 = (recEpoch1, recAttempt1, exp(g, y1), kemenc(ek1, r1)) in
+  let sigO1 = sign((lblOfferSig, b, cid, o1), ikI) in
+  let sigA1 = sign((lblAnswerSig, b, cid, o1, a1), ikR) in
+  let input1 = ibinput(sha((lblTranscript, b, cid, recEpoch1, recAttempt1,
+                            o1, a1)),
+                       kemss(r1, ek1), exp(exp(g, x1), y1)) in
+  let root1 = recrekeyroot(carried0, input1, recEpoch1) in
+  let carried1 = recrekeynext(carried0, input1, recEpoch1) in
+  let admit1 = ibadmit(root1, b, recEpoch1) in
+  out(c, (publicOf(ikI), publicOf(ikR), b, cid,
+          reckey(root0, recI2R, recEpoch0), reckey(root0, recR2I, recEpoch0),
+          carried0, admit0,
+          o1, sigO1, ibtag(admit0, (lblOfferTag, o1, sigO1)),
+          a1, sigA1, ibtag(admit0, (lblAnswerTag, a1, sigA1)),
+          iv1, aenc(recmsg(reckey(root1, recI2R, recEpoch1)), iv1,
+                    (recI2R, recEpoch1, recSeq0), first)));
+  (
+    Exchange(kase, recEpoch2, ikI, ikR, b, cid, admit1, carried1, leak, data,
+             pubPayload)
+  | out(c, root1)
+  | (if whole = true then out(c, carried1))
+  ).
+
+process
+    OneChannel(caseNoState, false, true, true, false, dataNoState,
+               carriedNoState, pubPayload)
+  | TwoChannels(caseHolder, dataHolder, carriedHolder, oldHolder)
+  | OneChannel(caseSigner, true, false, false, true, dataSigner, pubPayload,
+               pubPayload)
+  | SecondTransition(caseCandidate, true, false, dataCandidate,
+                     firstCandidate)
+  | SecondTransition(caseRoot, false, true, dataRoot, firstRoot)
+  | SecondTransition(caseWhole, true, true, dataWhole, pubPayload)
+  | Replaced(caseReplaced, dataReplaced, freshReplaced)

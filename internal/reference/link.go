@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"edo.dev/ake"
@@ -22,6 +23,17 @@ import (
 // none, asks for a handshake, and the pair comes back by the Link's
 // procedure; nobody tells the other end, and nothing is destroyed because a
 // handshake arrived.
+//
+// The Links of NewLinkPair have no in-band signer
+// (record.LinkOptions.Signer), so they run no in-band rekey and have
+// neither the identity check nor the key age limit that come with one: every
+// rekey is one StartRekey began. With LinkPairOptions.Inband each Link has
+// its party's identity as its signer. Such a Link runs in-band rekeys
+// within Receive and Tick, with nothing more of the loop around it, and
+// reports them in LinkOutput.Events (record.LinkInbandRekeyCompleted,
+// record.LinkInbandRekeyAborted), which ask nothing of the application: the
+// loop, the handshakes, the paths and the timer, is the same with a signer
+// and without one.
 //
 // What an end sends during one Advance is delivered by the next, so nothing
 // arrives in the instant it was sent. A LinkPair is not safe for concurrent
@@ -51,7 +63,28 @@ type LinkPair struct {
 	first, second *linkEnd
 	appInfo       string
 	aad           []byte
+	opts          LinkPairOptions
 	now           time.Time
+}
+
+// LinkPairOptions configures the Links of a LinkPair.
+type LinkPairOptions struct {
+	// The blank field keeps literals of this type keyed, so that a field
+	// can be added.
+	_ struct{}
+
+	// Inband gives every Link the pair builds its party's identity as its
+	// in-band signer (record.LinkOptions.Signer). The Links then rekey their
+	// channel in-band by themselves while it carries records, with no
+	// handshake and nothing of the pair's but the delivery of their frames,
+	// and report those rekeys in LinkPairReport.Events. They also keep the
+	// identity check and the key age limit of record.LinkOptions, at their
+	// defaults: a Link asks for a new channel when either is due, which the
+	// pair answers as any other request, and Send returns record.ErrKeyAge
+	// while the keys of an end's channel have reached MaxKeyAge. A Link
+	// built before a Party.Restart keeps the identity that Restart zeroes,
+	// and its in-band rekeys fail: Restart that end of the pair after it.
+	Inband bool
 }
 
 // linkEnd is one party's side of a LinkPair.
@@ -62,8 +95,15 @@ type linkEnd struct {
 	inbox []linkItem
 	sent  []linkItem // delivered to the peer by the next Advance
 
+	// delivered, events and lost hold what the end observed since the last
+	// Advance returned: what StartRekey's output reported, and what the
+	// Advance that runs observes. Advance hands them to its report and
+	// empties them, so an end keeps no plaintext once its Advance has
+	// returned; StartRekey's output delivers none, and the events and loss
+	// count it reports wait for the next Advance, across a Restart too.
 	delivered [][]byte
 	events    []record.LinkEvent
+	lost      uint64
 	hints     int
 	// request is the LinkOutput.Request of the NeedHandshake that began the
 	// preparation running, and zero when none is being prepared; fetched is
@@ -90,7 +130,8 @@ type linkItem struct {
 }
 
 // LinkPairReport is what one LinkPair.Advance observed at each end, the
-// first party's values first.
+// first party's values first, with what the output of a StartRekey since
+// the Advance before it reported.
 type LinkPairReport struct {
 	// The blank field keeps literals of this type keyed, so that a field
 	// can be added.
@@ -100,6 +141,10 @@ type LinkPairReport struct {
 	Delivered [2][][]byte
 	// Events are the changes each end's Link reported.
 	Events [2][]record.LinkEvent
+	// Lost is the sum of the loss counts (record.LinkOutput.Lost) each
+	// end's Link reported, which stops at the largest number a uint64
+	// holds.
+	Lost [2]uint64
 	// Hints counts the hints each end sent because it could not start a
 	// handshake.
 	Hints [2]int
@@ -116,8 +161,15 @@ type LinkPairReport struct {
 
 // NewLinkPair gives each of the two parties a Link toward the other for the
 // channel named channelID. Neither holds a channel yet: the first Advance
-// has both ask for a handshake, and the pair settles on one.
+// has both ask for a handshake, and the pair settles on one. Its Links have
+// no in-band signer.
 func NewLinkPair(first, second *Party, channelID string) (*LinkPair, error) {
+	return NewLinkPairWithOptions(first, second, channelID, LinkPairOptions{})
+}
+
+// NewLinkPairWithOptions is NewLinkPair with the options opts gives its
+// Links, every Link it builds later included.
+func NewLinkPairWithOptions(first, second *Party, channelID string, opts LinkPairOptions) (*LinkPair, error) {
 	if err := first.checkOpen(); err != nil {
 		return nil, err
 	}
@@ -134,7 +186,7 @@ func NewLinkPair(first, second *Party, channelID string) (*LinkPair, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &LinkPair{appInfo: appInfo, aad: aad, now: time.Unix(1_800_000_000, 0)}
+	p := &LinkPair{appInfo: appInfo, aad: aad, opts: opts, now: time.Unix(1_800_000_000, 0)}
 	p.first = &linkEnd{party: first}
 	p.second = &linkEnd{party: second}
 	p.first.peer, p.second.peer = p.second, p.first
@@ -157,6 +209,9 @@ func (p *LinkPair) boot(e *linkEnd) error {
 		},
 		Local: e.party.PublicIdentity(),
 		Peer:  e.peer.party.PublicIdentity(),
+	}
+	if p.opts.Inband {
+		opts.Signer = e.party.identity
 	}
 	link, err := record.NewLink(opts)
 	if err != nil {
@@ -247,6 +302,9 @@ func (p *LinkPair) initiate(e *linkEnd, purpose record.HandshakePurpose) (*ake.S
 // handle carries out what a Link asked for.
 func (p *LinkPair) handle(e *linkEnd, out record.LinkOutput) {
 	e.events = append(e.events, out.Events...)
+	if e.lost += out.Lost; e.lost < out.Lost {
+		e.lost = math.MaxUint64
+	}
 	if out.Delivered {
 		e.delivered = append(e.delivered, out.Plaintext)
 	}
@@ -369,14 +427,21 @@ func (p *LinkPair) receive(e *linkEnd, item linkItem) {
 }
 
 // Advance moves the clock forward by d: each end takes what the other sent
-// before this call, then runs its timer if it is due.
+// before this call, then runs its timer if it is due. A Tick that returns
+// record.ErrExhausted has closed its Link: the end reports the events and
+// the loss count that came with the error and replaces the Link with a new
+// one, which asks for a handshake as a restarted end's does. The report
+// also holds what StartRekey's output reported since the last Advance. It
+// belongs to the caller; the pair keeps nothing of it.
 func (p *LinkPair) Advance(d time.Duration) LinkPairReport {
 	p.now = p.now.Add(d)
 	ends := [2]*linkEnd{p.first, p.second}
-	var before [2]struct{ delivered, events, hints, repeats, stopped int }
+	var before [2]struct{ hints, repeats, stopped int }
 	for i, e := range ends {
-		before[i].delivered, before[i].events, before[i].hints = len(e.delivered), len(e.events), e.hints
-		before[i].repeats, before[i].stopped = e.repeats, e.stopped
+		// What a call between two Advances reported, StartRekey's output, is
+		// already in delivered, events and lost, and goes into this
+		// Advance's report: the Link gives none of it out again.
+		before[i].hints, before[i].repeats, before[i].stopped = e.hints, e.repeats, e.stopped
 		e.inbox, e.peer.sent = append(e.inbox, e.peer.sent...), nil
 	}
 	for i, e := range ends {
@@ -392,8 +457,19 @@ func (p *LinkPair) Advance(d time.Duration) LinkPairReport {
 		// asks. A Link that has not been ticked reports a time that has
 		// passed, and the zero time means no timer is needed.
 		if wake := e.link.Wake(); !wake.IsZero() && !wake.After(p.now) {
-			if out, err := e.link.Tick(p.now); err == nil {
+			out, err := linkTick(e.link, p.now)
+			switch {
+			case err == nil:
 				p.handle(e, out)
+			case errors.Is(err, record.ErrExhausted):
+				// The Link used up its request numbers and closed itself. Its
+				// last events and loss count come with the error and no call
+				// gives them out again. A new Link takes its place, and the
+				// preparation for the old one is dropped (boot). Where no new
+				// Link can be made, the end keeps the closed one, which
+				// refuses its calls as after Zero.
+				p.handle(e, out)
+				_ = p.boot(e)
 			}
 		}
 		// The fetch of a preparation has returned.
@@ -403,8 +479,8 @@ func (p *LinkPair) Advance(d time.Duration) LinkPairReport {
 	}
 	var report LinkPairReport
 	for i, e := range ends {
-		report.Delivered[i] = e.delivered[before[i].delivered:]
-		report.Events[i] = e.events[before[i].events:]
+		report.Delivered[i], report.Events[i], report.Lost[i] = e.delivered, e.events, e.lost
+		e.delivered, e.events, e.lost = nil, nil, 0
 		report.Hints[i] = e.hints - before[i].hints
 		report.Repeats[i] = e.repeats - before[i].repeats
 		report.Stopped[i] = e.stopped - before[i].stopped
@@ -414,7 +490,12 @@ func (p *LinkPair) Advance(d time.Duration) LinkPairReport {
 
 // Send seals plaintext at one end for the other. It returns
 // record.ErrNoChannel while that end has no channel: the application keeps
-// the message and sends it when the channel is up.
+// the message and sends it when the channel is up. With
+// LinkPairOptions.Inband it also returns record.ErrKeyAge while the keys of
+// that end's channel have reached their MaxKeyAge: the application keeps
+// the message in the same way and sends it once a rekey has completed or a
+// new channel has replaced the old one, which the end's Link asks for
+// meanwhile.
 func (p *LinkPair) Send(fromFirst bool, plaintext []byte) error {
 	e := p.end(fromFirst)
 	frame, err := e.link.Seal(plaintext)
@@ -430,13 +511,18 @@ func (p *LinkPair) Send(fromFirst bool, plaintext []byte) error {
 // as the documentation of package record says to ("Rekeys"): it returns an
 // error wrapping record.ErrAttemptPending while a channel attempt of that
 // end is in flight, and one matching record.ErrLinkState and
-// record.ErrRekeyState while a rekey of the channel runs, with no prekey
-// reserved for a handshake the Link would refuse. It returns an error
-// wrapping record.ErrNoChannel when neither end holds a channel it started.
-// The texts of these three begin "reference: " and name package record
-// once. It seals the handshake's first record with Link.SealPurpose and
-// passes Link.StartRekey the tag that call returned, not one read from the
-// status.
+// record.ErrRekeyState while a rekey of the channel runs
+// (record.LinkStatus.Rekeying), with no prekey reserved. The Link refuses
+// in the same way while a rekey from a handshake runs, or an in-band one
+// that has activated, but an in-band attempt that has not activated does
+// not stand in its way: the Link withdraws it, and the handshake takes its
+// place (record.Driver.StartRekey). Refusing that attempt too is this
+// helper's own, conservative choice, not a rule of the Link. It returns an
+// error wrapping record.ErrNoChannel when neither end holds a channel it
+// started. The texts of these three begin "reference: " and name package
+// record once. It seals the handshake's first record with Link.SealPurpose
+// and passes Link.StartRekey the tag that call returned, not one read from
+// the status.
 func (p *LinkPair) StartRekey() error {
 	for _, e := range []*linkEnd{p.first, p.second} {
 		status := e.link.Status()
@@ -453,7 +539,7 @@ func (p *LinkPair) StartRekey() error {
 		if err != nil {
 			return err
 		}
-		out, err := e.link.StartRekey(p.now, session, tag, wire)
+		out, err := linkStartRekey(e.link, p.now, session, tag, wire)
 		if err != nil {
 			session.Zero()
 			return err
@@ -462,6 +548,13 @@ func (p *LinkPair) StartRekey() error {
 		return nil
 	}
 	return fmt.Errorf("reference: %w", record.ErrNoChannel)
+}
+
+// linkStartRekey is Link.StartRekey. Nothing sets it outside this package's
+// tests, which have it add to its output what a Link reports there only in
+// states that are slow to reach.
+var linkStartRekey = func(link *record.Link, now time.Time, session *ake.Session, tag record.ChannelTag, handshake []byte) (record.LinkOutput, error) {
+	return link.StartRekey(now, session, tag, handshake)
 }
 
 // linkPairRekeyRunning is StartRekey's refusal while a rekey of the channel
@@ -491,11 +584,16 @@ func (p *LinkPair) Status() (first, second record.LinkStatus) {
 }
 
 // Settled reports whether the two ends hold the same channel, one of them
-// as its initiator, and neither has anything else in progress.
+// as its initiator, and neither has anything else in progress, a rekey
+// included. A rekey is read at the initiator, which reports it
+// (record.LinkStatus.Rekeying) from its start, an in-band offer waiting for
+// its answer included, until it completes or aborts. The other end's
+// Rekeying is not read: it can stay true after a rekey that the initiator
+// gave up.
 func (p *LinkPair) Settled() bool {
 	a, b := p.Status()
 	idle := func(s record.LinkStatus) bool {
-		return s.Up && !s.Seeking && !s.Attempt && !s.Confirming && !s.Probing
+		return s.Up && !s.Seeking && !s.Attempt && !s.Confirming && !s.Probing && !(s.Initiator && s.Rekeying)
 	}
 	return idle(a) && idle(b) && a.Tag == b.Tag && a.Initiator != b.Initiator
 }

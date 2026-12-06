@@ -18,7 +18,11 @@ to another handshake.
 
 1. fetches a bundle and reserved OTK record;
 2. checks the requested party id and explicitly configured trusted identity;
-3. verifies bundle freshness and both signatures;
+3. verifies bundle freshness and both signatures, and refuses a bundle older
+   than the newest one it verified for that peer, pinned identity and
+   signing context (`VerifyOptions.MinTimestamp`), a floor it advances after
+   each bundle that verifies and keeps in the backend, so that it survives
+   `Party.Restart`;
 4. calls `ake.Initiate` and seals one payload.
 
 What `Party.Send` returns is this package's own `Envelope` type: a handshake
@@ -39,7 +43,9 @@ authenticated content, including one with another valid signature witness,
 retries `Open` directly instead of calling `Accept` against the tombstone. A
 production service needs its own
 bounded lifetime, capacity, and per-peer policy. `Party` does not implement the
-store itself: holding a `*Party` never yields a private OTK. An envelope naming
+store itself, so a `*Party` is no `ake.OneTimePreKeyStore`; `Party.Export`,
+which copies its durable state for a restart, is the one method that hands
+out private keys, unused OTKs among them. An envelope naming
 an already tombstoned OTK with no retained pending state is refused with the
 opaque `ake.ErrAuthentication` result. Cache capacity never blocks a valid
 first record: `Party.Receive` attempts the authenticated open before deciding
@@ -51,6 +57,25 @@ peer holding a single one does. A separate 1,024-entry FIFO caches
 fingerprints of successfully opened envelopes for cheap exact-replay
 rejection. Evicting a fingerprint does
 not re-enable the replay: the authoritative OTK tombstone remains the barrier.
+
+A receive loop built on this cache keeps four rules, which `Party.Receive`
+follows. A retained entry lives until its own deadline, five minutes after
+the failed open that retained it, or until a capacity eviction: a retry whose
+record does not open neither removes it nor extends that deadline, and one
+that opens removes it. Retries of one receiver's entries are serialized under
+one lock, which the expiry timer also takes; a retry that takes the lock
+after the deadline, before the timer's callback has run, finds the deadline
+passed itself, removes and zeroes the entry, and goes on as for a handshake
+with nothing retained. An entry releases plaintext only while
+the initiator's name is still pinned to the identity it was admitted under:
+the retry checks the pin first, and where the pin was removed or changed it
+removes and zeroes the entry and refuses the record with `ErrIdentityUnknown`
+or `ErrIdentityPinMismatch`. And withdrawing trust evicts: `Cluster.Leave`,
+on commit, and the rollback of a failed `Cluster.Join` remove the pin and
+evict and zero every entry retained for that identity. Application
+acknowledgements and business deduplication are separate from this cache: a
+record that opens is no proof that the application has not acted on the same
+content before, sent under another handshake.
 
 After `Party.Close`, every error-returning `Party` operation except the
 idempotent `Close` reports `ErrPartyClosed`; accessors such as
@@ -64,6 +89,32 @@ replicas must never let an older private record override a newer tombstone.
 A consumed private pair must leave no readable copy in any backup, replica,
 log or snapshot, and across all replicas of one store a pair must go to at
 most one taker (`SPEC.md` section 16).
+
+`backend_acceptance_test.go` is the checklist to run against such an
+adapter, shown run against this package's backends. Through
+`ake.OneTimePreKeyStore` it checks that one of many concurrent takes of a
+key wins; that a take that committed and lost its reply, which the adapter
+makes happen through its own fault injection, leaves the key consumed for
+the retry; that retiring an epoch stops later takes of its keys; that a
+take that committed and is held before it returns, which the adapter
+makes happen too, returns an intact pair after the epoch retired in the
+meantime, and that takes started with the retirement either get an intact
+pair or find the key unavailable; that restoring private records from
+before a take does not bring the key back; and that a take with a context
+already done either commits or leaves the key. Through
+`ake.StatementBackend` it checks exact retries, a conflicting request under
+one operation id, outputs that share storage, a failed update, that a copy
+of the state lent to an update, the outputs of a failed update and the
+superseded state are cleared, also where an update returns the state it
+was lent as both outputs, that a write to a receipt the backend returned
+changes neither the state nor the receipt of an exact retry, a context done
+before the transaction, and tombstones that keep their creation id. For
+the superseded state it needs from the adapter the buffer in which it
+keeps a key's state in the process; an adapter that keeps none there is
+checked for the rest. A port runs the checks with a constructor of its own
+adapter over a fresh database. Crash, replica, snapshot and backup
+behaviour is a property of the storage system, which the checks do not
+test; it is checked against the storage system itself.
 
 ## Rotation
 
@@ -81,9 +132,11 @@ coordinate another process, or prevent storage rollback.
 directory.
 
 Publication follows the `prekey.Rotation` contract. A failed `Stage`, or a
-first `Publish` that wraps `prekey.ErrNotPublished`, aborts the candidate. Any
-other `Publish` error is ambiguous and permits only retrying `Publish` on the
-same `Rotation`. After a few bounded retries, `Party` keeps the unsettled
+first `Publish` that wraps `prekey.ErrNotPublished`, aborts the candidate:
+that is this reference's choice, and `prekey` also permits `Stage` again
+after the first and `Publish` again after the second. Any other `Publish`
+error is ambiguous and permits only retrying `Publish` on the same
+`Rotation`. After a few bounded retries, `Party` keeps the unsettled
 `Rotation`; later calls to `Publish`, `RotateSignedPreKey`, `Restart`, or
 `Close` resume it and report `prekey.ErrRotationPending` while it remains
 unsettled. A durable adapter must keep the `Rotation` in the same way, or
@@ -112,9 +165,17 @@ responder before creating channels, binds a caller-chosen channel id through
 `AppInfo`, exchanges reordered records, rejects a replay, and stages a fresh
 authenticated handshake as record epoch 1, carrying the confirmation and the
 reply through the old epoch. The rekey follows the procedure of SPEC
-section 11 step by step, and the helper differs from a deployment in one
-respect. These synchronous helpers are for executable orchestration
-examples and will be handed nothing more once a step has returned, so where
+section 11 step by step, and the helpers differ from a deployment in two
+respects. First, their handshakes state no purpose: the first record of
+each is a fixed challenge, and the responder knows whether a handshake
+makes a channel or rekeys one only because the same call runs both ends. A
+responder that receives handshakes from another process reads the purpose
+from the handshake's first record, which the handshake's key
+authenticates, and acts on it, as `DriverLink` does with
+`record.SealHandshakePurpose` and `record.OpenHandshakePurpose`, and as
+`ExampleDriver` in package record shows. Second, these synchronous helpers
+are for executable orchestration examples and will be handed nothing more
+once a step has returned, so where
 a deployment's initiator keeps waiting for a matching value and withdraws
 only when its timeout ends, the helper's initiator calls `AbortRekey` at
 once and sends nothing; the current epoch stays usable, and the next call
@@ -147,11 +208,15 @@ reference for a `record.Link`.
 - `Advance` is the application's loop: pass each record to `Driver.Receive`,
   send what it returns even when the output says the record was dropped,
   stop only on an error, and call `Driver.Tick`.
-- `Rebuild` replaces both Drivers at once, after a restart or a
+- `Rebuild` replaces both Drivers in one call, after a restart or a
   `record.DriverRebuildRequired` event. Only this in-process link can do
-  that: it sees both parties, and its handshake path loses and delays
-  nothing. It puts a `DriverLink` back in working order for the rekey tests
-  and is not a procedure for a deployment.
+  that: it sees both parties, and its handshake path delays nothing. It
+  replaces the initiator's Driver first, so a handshake that
+  `DropNextHandshake` loses, or a responder half that fails, leaves the
+  pair split, and `Rebuild` then returns `ErrRebuildIncomplete`; a later
+  `Rebuild` that returns nil makes it whole. It puts a `DriverLink` back in
+  working order for the rekey tests and is not a procedure for a
+  deployment.
 
 The Driver does the rest: it resends the confirmation, keeps one early
 confirmation, retransmits the first record of a new epoch from either side,
@@ -250,7 +315,12 @@ their Deliveries:
   sender. The runs draw from one set of seeds; other seeds give other
   counts, higher ones as well.
 
-Like a Link it does no I/O and reads no clock. The application passes every
+Like a Link it does no I/O and reads no clock. A Link with a signer
+(`LinkOptions.Signer`) has one exception, which reaches a `Delivery` through
+the Link's calls: a call that has an in-band message signed gives the
+signer a context that ends at most a `RekeyTimeout` of real time after the
+Link's Driver made it, when it began the step that signs, inside that call.
+The application passes every
 frame of the record path to `Delivery.Receive` in place of `Link.Receive`,
 calls `Delivery.Tick` in place of `Link.Tick` when `Delivery.Wake` says it
 is due, and sends what each output holds. Until a call has passed it a
@@ -756,7 +826,11 @@ path returns: each end sends every such frame again within sixteen
 intervals, the peer has them one delay later and is handed the first
 message it lacks, and an end that lacked none is handed the first message
 its peer seals on taking an acknowledgement from those frames, one delay
-after that. `DeliveryUnacknowledged` states the steps and what the last one
+after that. Two premises hold the bound up. That last step takes one of
+those frames to acknowledge a message the peer still holds; where none
+does, an acknowledgement sealed after the return has to cross first. And
+each end runs `Tick` when `Wake` says it is due: a timer served late adds
+its delay. `DeliveryUnacknowledged` states the steps and what the last one
 takes. On the path that loses a tenth until the cut ends and nothing from
 then on, with a `ResendInterval` of 100 ms, of 250 ms and of 1 s, 450 runs in each set:
 every run within sixteen times its interval plus the delays, and the first
@@ -783,6 +857,13 @@ channel. A successful probe tests connectivity, and a successful rekey
 resets the per-epoch sequence. Neither restores the Driver's lifetime
 application budget. Keep the Delivery and its queue. A message accepted by
 `Send` is already there and will be sealed on the replacement channel.
+
+A Link whose request numbers are used up closes at the `Tick` that finds
+it so, which returns `record.ErrExhausted` together with the events and the
+loss count the Link had not reported yet. `Delivery.Tick` returns that error
+with those reports in `DeliveryOutput.Link`, and adds nothing of its own. No
+later call reports them, so the application reads that output although the
+call failed (`TestDeliveryTickKeepsTheLinksReportsAtExhaustion`).
 
 When the only indication is a stall, an application calls `Link.Rebuild`,
 or has the channel's initiator rekey, at a report of `DeliveryUnacknowledged` at
@@ -817,11 +898,15 @@ A restart. A `Delivery` has no stored form and no way to export or restore
 one: it lives as long as its process. Within the process it outlives its
 Link: an application that replaces the Link passes the new one to
 `SetLink`, and nothing is lost and nothing is handed over twice. The new
-Link is toward the same peer identity key: `SetLink` cannot check it, and a
-`Delivery` passed a Link toward another key hands that key's holder the
-messages the peer had not acknowledged. A peer that returns with another
-identity key gets a new `Delivery`. A restart of the process makes a new
-`Delivery`. The peer's output then has
+Link must be toward the same peer identity key, and `SetLink` does not check
+the keys: the caller compares the `Identities` of the new Link with those of
+the old one before it calls `SetLink`. A Link that has closed, by `Zero` or
+by exhaustion, reports zero identities, so an application that may replace a
+closed Link keeps the trusted local and peer keys it gave the old one and
+compares the new Link with those. A `Delivery` passed a Link toward another
+key hands that key's holder the messages the peer had not acknowledged. A
+peer that returns with another identity key gets a new `Delivery`. A
+restart of the process makes a new `Delivery`. The peer's output then has
 `PeerRestarted`, and `Unconfirmed` counts the peer's own messages that were
 sealed for the lost `Delivery` and not acknowledged: the new `Delivery`
 hands those over, in order, and the lost one may have handed them over
@@ -873,14 +958,152 @@ timers among them, though not its messages.
 
 `Example_recordChannel`, described at the start of this section, ends by
 destroying both record channels and calling `Party.Restart`.
-Restart reconstructs the identity and `prekey.Manager` from the backend while
-preserving tombstones, completed replenishment IDs, the timestamp floor, and
-the current and grace epochs. It keeps the same in-memory backend alive to
-stand in for durable storage; a real restart of this backend would lose all of
-that state, which a durable adapter must not. Volatile handshake fingerprints
-are deliberately lost, so the tombstone remains the replay barrier. Record
+Restart rebuilds the identity from the private and public values of the live
+identity it replaces, which stand in for a deployment's separately stored
+identity and its trusted public pin. It rebuilds `prekey.Manager` from the
+backend while preserving tombstones, completed replenishment IDs, the
+timestamp floor, the floors of peers' bundles this party verified, and the
+current and grace epochs. It keeps the same in-memory backend alive to stand
+in for durable storage; a real restart of this backend would lose all of that
+state, which a durable adapter must not. Volatile handshake fingerprints are
+deliberately lost, so the tombstone remains the replay barrier. Record
 channels are not restored; the peers establish a fresh authenticated session
 instead.
+
+`Party.Export` and `RestoreParty` restart a party from exported state, which
+stands in for a deployment's separately stored state, as a new `Party`.
+`Export` copies what the party keeps durable into a `PartyState`: the
+stored form of the identity, the pins, the floors of the peers' bundles,
+the one-time prekey tombstones and the prekey store. The `PartyState` owns
+independent private key buffers. `RestoreParty` builds a new `Party`
+from it, with a new identity, a new backend and a
+`prekey.Manager` that `prekey.RestoreManager` rebuilds; it restores no
+private one-time prekey that a tombstone names, so a tombstone wins over a
+record from an older backup. It refuses a state with no identity or no
+published epoch, and one whose name is not the one its epochs are signed
+for. It cannot tell that the record of an unused one-time prekey is
+missing. A `PartyState` is a value of the process. `fmt` prints it as its
+name, and its private keys are two pointers away in fields that are not
+exported, so where `fmt` prints its fields itself, with `%w`, with `%p`
+of a `PartyState` held by value or in a field that is not exported, it
+prints an address in place of them; `%p` of a pointer prints that
+pointer's address. No encoder round trips it: `encoding/json` writes none
+of its private keys and `RestoreParty` refuses what it reads back. A copy
+of a `PartyState` shares its private keys, which `Zero` of either clears,
+so two copies are not used concurrently. `Example_restart`
+exports both parties, closes them and restores each from its export, and
+shows the barriers at work: the initiator refuses a rolled-back bundle of
+its peer with `ake.ErrStaleBundle`, from the floor it verified before; a
+first message made before the responder's rotation and delivered only
+after the restart opens under the restored grace epoch; and a copy of an
+earlier first message for that same epoch is refused with
+`ake.ErrAuthentication`: its one-time prekey was consumed before the
+export, so the export holds no private record of it, and the restored
+tombstone names it.
+
+### In-band rekeys
+
+An in-band rekey takes its input from an exchange of two messages beside
+the records, not from a handshake: an offer from the channel initiator,
+with a fresh X25519 public key and ML-KEM-1024 encapsulation key, and an
+answer from the responder, with a fresh X25519 public key and the
+ciphertext. Each carries an admission tag under the current epoch's
+admission key and a signature by its sender's identity key, which the
+receiver checks against the identity the channel's founding handshake
+authenticated. The rekey needs no bundle and spends no one-time prekey. A
+channel runs in-band rekeys only when it has an in-band signer; without one,
+every helper and type of this package behaves as described above. What the
+reference shows:
+
+- `EstablishInbandRecordChannels` gives each record channel its party's
+  identity as its signer, and `RekeyRecordChannelsInband` runs one in-band
+  rekey between two such channels: `OfferInbandRekey`,
+  `AnswerInbandRekey`, `CompleteInbandRekey`, and from there the
+  confirmation, the reply and the two activations of
+  `RekeyRecordChannels`. It is a synchronous script of those steps, each
+  made once, in order, over an exchange that loses nothing; a Driver or a
+  Link carries out the same steps as a state machine on timers, which
+  resends what is lost, times an attempt out and limits the work a peer
+  can cause, and the helper shows none of that. Every message travels in
+  its wire form, unsealed, as a Driver sends it: the offer and the answer
+  carry their own tag and signature, and the confirmation and the reply
+  their own tag. The two records that end the rekey carry no associated
+  data. Before the initiator activates, a refusal is withdrawn as in
+  `RekeyRecordChannels`, and the next call succeeds; a
+  `CompleteInbandRekey` that fails after it released the offer has
+  withdrawn it itself, and the channels are kept; a panic, as of a signer,
+  reaches the caller with the offer withdrawn.
+  `TestRekeyRecordChannelsInband` alters an offer and an answer on the way,
+  which the receiver refuses for its tag (`record.ErrAuthentication`), and
+  has each signer sign wrongly, which the receiver refuses for the
+  signature (`record.ErrInbandSignature`, which matches
+  `record.ErrAuthentication` as well); after each, both channels stay on
+  their epoch and the next rekey completes. The helper keeps none of the limits
+  that SPEC section 11 ("What the caller bounds") puts on the caller of a
+  `Channel` used without a Driver, and so bounds no work: each call runs a whole
+  in-band rekey at once, however soon after the last one. Do not copy it as it
+  is; `ExampleChannel_inbandRekey` in package `record` keeps the limits.
+  `Example_recordChannelInband` runs two in-band rekeys in a row on a pair whose
+  responder published one one-time prekey, which the handshake that made the
+  channel spent, and then shows that a rekey by handshake finds no one-time
+  prekey left.
+- `EstablishDriverLinkWithOptions` with `DriverLinkOptions.Inband` builds
+  Drivers whose channels have the parties' identities as signers, and
+  refuses a negative `RekeyInterval` before it makes the handshake. The
+  Drivers run in-band rekeys by themselves: the initiator's Driver offers
+  one when `RekeyInterval` or `RekeyAfterRecords` makes it due, and the
+  responder's answers. `Advance` needs nothing more; it passes
+  `record.DriverInbandRekeyCompleted` and `record.DriverInbandRekeyAborted`
+  on in its report like the other events, and they ask nothing of the
+  application, except that the third rekey in a row that aborts is reported
+  as `record.DriverRebuildRequired`. `StartRekey` rekeys from a handshake as
+  without the option, and refuses while the initiator's Driver has an
+  attempt of either kind in progress. `TestDriverLinkInbandRekeys` sends a
+  record each way every second for 100 seconds with a `RekeyInterval` of
+  10 seconds over a path that loses nothing: both Drivers report every
+  in-band rekey completed and none aborted, both end on the epoch they
+  count, and every record is delivered once and in order.
+  `TestDriverLinkInbandRekeyAborts` loses every in-band frame until the
+  initiator reports one attempt aborted, after which the next ones
+  complete.
+- `NewLinkPair` gives its Links no signer, and `NewLinkPairWithOptions` with
+  `LinkPairOptions.Inband` gives each its party's identity as its signer: the
+  loop the pair shows, the handshakes, the paths and the timer, is the same with
+  a signer and without one. `ExampleLink_inbandRekey` in package `record` runs
+  such a loop with one. `LinkPair.Send` then also returns `record.ErrKeyAge`
+  while the keys of that end's channel have reached their `MaxKeyAge`; the
+  application keeps the message and sends it after a rekey or a new channel, as
+  for `record.ErrNoChannel`. `LinkPair.Settled` is false while the initiator
+  reports a rekey (`record.LinkStatus.Rekeying`), an in-band offer that waits
+  for its answer included, and `TestLinkPairIsNotSettledDuringARekey` checks it
+  over three minutes of traffic. `TestLinkPairInbandRekeys` sends a record each
+  way every second for five minutes over such a pair: every rekey is in-band,
+  both ends report them completed and none aborted, the channel is kept, and no
+  one-time prekey is spent after the handshake that made it. A `record.Link`
+  with a signer (`LinkOptions.Signer`) runs in-band rekeys within `Receive` and
+  `Tick`, reports them with `record.LinkInbandRekeyCompleted` and
+  `record.LinkInbandRekeyAborted`, which ask nothing of the application, and
+  adds the identity check and the key age limit of SPEC section 13. Their offers
+  and answers take no number of the channel's, so a `Delivery` counts nothing
+  for them, and the epoch a rekey brings is a new sending epoch like any other.
+  `TestDeliveryAcrossInbandRekeys` runs two `Delivery` ends over such Links with
+  a `RekeyInterval` of 10 seconds, ten messages a second each way for two
+  minutes over a path that loses nothing and keeps the order of the frames:
+  every rekey completes at both ends, none aborts, the channel is kept with no
+  handshake, no record is counted lost, and every message is handed over once,
+  whole and in order, with neither end reporting `PeerRestarted`. On a path that
+  reorders, a record of the old epoch that arrives after the one that opens the
+  new epoch is dropped for its epoch and counted lost, after a rekey of either
+  kind, and the `Delivery` seals its message again:
+  `TestDeliveryAcrossInbandRekeysOnAPathThatReorders` finds every message handed
+  over all the same, and at each end as many records counted lost as dropped for
+  their epoch. `TestDeliveryAcrossAnAbortedInbandRekey` loses every in-band
+  frame until the channel's initiator reports one attempt aborted.
+
+A `Party.Restart` zeroes the identity that channels and Drivers built
+before it hold as their signer, as a restart ends the process that held
+them; establish the channels again, or `Rebuild` the `DriverLink`, after
+it.
 
 ## Integration decisions
 
@@ -895,6 +1118,8 @@ a deployer must handle. They remain illustrations, not production policy.
 | `Example_sessionExports` | `Session.Export`, `Session.Binding`, `Session.ConsumeExport`, and the reserved built-in record label. |
 | `Example_recordDeliveryErrors` | `record.ErrTooFarAhead` (drop, and never act on this error alone; the direction resumes when missing records are retransmitted as sealed, or at the next rekey where the confirmations travel outside the record sequence), `ErrTooOld`/`ErrReplay` (drop), `ErrEpoch` (drop; never rekey on it). |
 | `Example_recordRekeyState` | `Channel.Epoch`/`ReceiveEpoch` pacing; `record.ErrRekeyState` (wait, or rebuild the pair); `record.ErrRekeyCommitted` (wait for the initiator's record or for its next attempt, whose confirmation supersedes the commitment). |
+| `Example_recordChannelInband` | `RekeyRecordChannelsInband` on channels from `EstablishInbandRecordChannels`: an in-band rekey spends no one-time prekey, while a rekey from a handshake still needs one and fails when none is left. The helper bounds no work and is not to be copied as it is. |
+| `ExampleChannel_inbandRekey`, in package `record` | `record.ErrInbandSignature` (drop the message; count the call toward the limit on failed verifications) and `record.ErrInbandEncapsulated` (drop the offer; count the call toward the limit on new answers), the two limits a caller of a `Channel` without a Driver keeps; a Driver keeps them itself. |
 | `Example_graceActive` | `prekey.ErrGraceActive`: retry the rotation after the grace window ends. |
 
 Package tests cover the decisions that need internal fault injection:
@@ -959,11 +1184,14 @@ cluster's committed epoch as well as that receiver's local state, so neither a
 different receiver nor a straggler accepts delayed evidence.
 Installing a successor does not by itself make earlier-generation evidence
 invalid; any generation cutover rule for live decisions is also application
-policy. A signature position prevents cryptographic replay only: signing the
-same business transaction at another leaf or key produces new valid evidence,
-so transaction deduplication and the application effect remain an atomic
-application responsibility. A receiver that retains a removed member's
-statement-key lineage refuses a new identity under that name, while a fresh
+policy. `VerifyStatement` accepts the same receipt each time it is given:
+the application transaction's committed key id and leaf suppress a second
+use of that position, and signing the same business transaction at another
+leaf or key produces new valid evidence, which only the committed business
+identifier suppresses. Transaction deduplication and the application effect
+therefore remain an atomic application responsibility. A receiver that
+retains a removed member's statement-key lineage refuses a new identity under
+that name, while a fresh
 receiver follows the cluster's new identity binding. Correct use of this
 example therefore requires globally unique, never-reused member names. A
 deployment that reuses names needs an explicitly authorized new membership
@@ -981,9 +1209,13 @@ and epoch change evict ineligible entries, and no deferred value reaches a
 business effect before verification and the live-policy recheck.
 
 Each statement-key generation permits 1,023 ordinary signatures before its
-reserved final leaf authorizes one exact successor. The example uses a separate
-in-memory `StatementBackend` for each member and exercises successor
-installation. Its independent public archive keeps the root certificate and
+reserved final leaf authorizes one exact successor. The example uses a
+separate in-memory `StatementBackend` for each member. The runnable
+`ExampleCluster_memberStatementSignatures` stays at generation zero;
+successor installation is exercised by
+`TestClusterStatementSuccessorAndMembershipPolicy` in the same file, and the
+public `Example_statementSignatures` shows a successor on its own. The
+cluster example's independent public archive keeps the root certificate and
 every ordered, verified successor certificate, operation id, transition intent
 and authorization after private predecessor state and receipts are destroyed.
 A staged intent is separate from the authorized head, and a malformed
@@ -1043,8 +1275,9 @@ The group layer also has deliberate cryptographic limits:
 
 - shared epoch keys prove possession of an epoch key, not current membership or
   individual sender attribution;
-- the fallback key is readable by every party that ever held the cluster
-  secret and is suitable only for low-volume recovery signalling;
+- the fallback key is derived once from a cluster secret that is then
+  cleared, is readable by every party that ever joined, and is suitable only
+  for low-volume recovery signalling;
 - random-nonce budgets and epoch rotation are described but not durably
   enforced;
 - replay sets are in-memory and unbounded.
@@ -1074,6 +1307,21 @@ else.
 None of this is in the library, which delivers a key to a member over an
 authenticated handshake and takes no view on who should hold it.
 
+The example sends a group key as the first payload of a handshake toward a
+member, before any reply and whether the member is live or not, the offline
+delivery of an application-managed key. Two cases are authorized apart. A
+member of the committed roster, which a rotation's PREPARE or `Recover`
+reaches, is authorized by that roster and its pinned identity. A newcomer is
+reached by the PREPARE of its own `Join`, before the quorum decides: `Join`
+has pinned it and added it to the roster provisionally, and the caller's
+decision to admit it authorizes it to receive the candidate key. If that
+rotation does not commit, no member activates the candidate and the `Join`
+is rolled back, but the newcomer may have been sent the candidate. A policy that
+requires a live member confirms the session first and sends the key after.
+When a member leaves, every remaining member removes its pin and evicts the
+pending handshakes it retained for that identity, so a first record the
+leaver staged while it was trusted does not open after it has left.
+
 ## Main API
 
 | API | Meaning |
@@ -1082,27 +1330,39 @@ authenticated handshake and takes no view on who should hold it.
 | `Party.Trust(id, identity)` | Configure an independently authenticated peer identity. |
 | `Party.Publish(n)` | Publish the bundle and add `n` signed hybrid OTKs. |
 | `Party.Send(id, plaintext)` | Strict 4DH send; fails if no OTK is available. |
-| `Party.Receive(envelope)` | Verify, tombstone, confirm, and open. Holds the pending handshake, so an intact retransmission opens after a damaged first record. |
+| `Party.Receive(envelope)` | Verify, tombstone, confirm, and open. Holds the pending handshake, so an intact retransmission opens after a damaged first record while the sender's pin is unchanged. |
 | `Party.SealTo(id, plaintext)` | Seal one self-contained `ake.Envelope` and return its wire bytes. |
 | `Party.OpenFrom(wire)` | Open an `ake.Envelope`; stateless. Content no trusted sender signed is refused with no OTK spent while each trusted sender has an uncompromised signing component. Another trusted sender with the OTK public record can sign a changed copy in its own name and spend the key. One valid randomized signature witness for the same content can consume the OTK before another. `Example_envelope` queues messages for a party that restarts. |
 | `Party.ReplenishIfLow(low, batch)` | Refill available OTK inventory. |
 | `Party.RotateSignedPreKey()` | Publish a new epoch and retain one grace SPK. |
 | `Party.DropPreviousSignedPreKey()` | Atomically retire the grace epoch. |
-| `Party.Restart()` | Rebuild identity and managed prekeys from backend state. |
+| `Party.Restart()` | Rebuild the identity from the live one and managed prekeys from backend state. |
+| `Party.Export()` | Copy what the party keeps durable into a `PartyState`: identity, pins, peer floors, tombstones and prekey store. |
+| `RestoreParty(dir, state)` | Build a new party from a `PartyState`, sharing nothing with the party it came from. |
 | `Party.Close()` | Scrub process-local keys and illustrative backend state; later error-returning calls except `Close` report `ErrPartyClosed`, and accessors return zero values. |
 | `EstablishConfirmedSessions(a, b, channelID)` | Complete and confirm an in-process handshake pair. |
 | `EstablishRecordChannels(a, b, channelID)` | Consume confirmed sessions into matching record channels. |
 | `RekeyRecordChannels(a, b, left, right, channelID)` | Run one initiator-decided record rekey: confirm, reply, activate, follow. |
+| `EstablishInbandRecordChannels(a, b, channelID)` | `EstablishRecordChannels` with each party's identity as its channel's in-band signer. |
+| `RekeyRecordChannelsInband(left, right)` | Run one in-band rekey: signed offer, signed answer, then confirm, reply, activate, follow. |
 | `EstablishDriverLink(a, b, channelID)` | Join two parties' `record.Driver`s by a link that can lose records. |
+| `EstablishDriverLinkWithOptions(a, b, channelID, opts)` | The same, with `DriverLinkOptions.Inband` for Drivers that run in-band rekeys by themselves on `RekeyInterval` and `RekeyAfterRecords`. |
 | `DriverLink.Send/StartRekey/Rebuild/Advance` | Data, a marked rekey handshake, a marked new-channel handshake, and the receive-and-tick loop. |
 | `NewLinkPair(a, b, channelID)` | Give each party a `record.Link` toward the other, joined by a record path and a handshake path that can lose what they carry. |
+| `NewLinkPairWithOptions(a, b, channelID, opts)` | The same, with `LinkPairOptions.Inband` for Links that have their parties' identities as signers and rekey in-band by themselves. |
 | `LinkPair.Send/StartRekey/Restart/Advance/Status/Settled/Close` | Data, a rekey, a restart of one end, the receive-and-tick loop, and what each Link reports. |
 | `LinkPair.Lose`, `LinkPair.FetchDelay` | A function that loses frames and handshakes on their way, and how long each end takes to fetch the peer's bundle before it reserves a one-time prekey. Zero by default. |
-| `LinkPairReport` | What one `LinkPair.Advance` observed at each end: `LinkPairReport.Delivered`, `LinkPairReport.Events` and `LinkPairReport.Hints`, and, for a fetch that takes time, `LinkPairReport.Repeats`, the requests that found a handshake being prepared and began no second one, and `LinkPairReport.Stopped`, the preparations ended with no one-time prekey reserved because the Link did not want the handshake any more. |
+| `LinkPairReport` | What one `LinkPair.Advance` observed at each end, with what `LinkPair.StartRekey` reported since the Advance before, which the pair does not keep: `LinkPairReport.Delivered`, `LinkPairReport.Events`, `LinkPairReport.Lost` and `LinkPairReport.Hints`, and, for a fetch that takes time, `LinkPairReport.Repeats`, the requests that found a handshake being prepared and began no second one, and `LinkPairReport.Stopped`, the preparations ended with no one-time prekey reserved because the Link did not want the handshake any more. |
 | `NewDelivery(link, opts)` | Acknowledged, in-order delivery of messages over one `record.Link`: once while both ends keep their `Delivery`, at least once when an end makes a new one. |
 | `Delivery.Send/Receive/Tick/Wake/Status/SetLink` | A message for the peer, a frame from the record path, the timer and when it is due, what waits and what was acknowledged, and another Link in the same process. |
 | `Directory.FetchForHandshake(id)` | Fetch bundle and reserve one OTK record. |
 | `Cluster.Join/Leave/Recover` | Illustrative group-control operations. |
 
-Run `go test -race ./internal/reference` from the repository root to exercise pairwise,
-rotation, rollback, cluster, concurrency, and failure paths.
+From the repository root, run
+`go test -race -short -count=1 -timeout 60m ./internal/reference` and
+`go test -count=1 -timeout 60m ./internal/reference` to exercise pairwise,
+rotation, rollback, cluster, concurrency, and failure paths. Under the race
+detector the package needs `-short`, which cuts iteration counts and
+simulated spans of time, and even then more than the default timeout of
+`go test`; the full run without the race detector checks the figures this
+document states at full size.

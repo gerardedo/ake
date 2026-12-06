@@ -103,7 +103,7 @@ func consumedLinkMaterial(t *testing.T, session *ake.Session) (root, refusal []b
 
 // NewChannel clears the memory the record root is written into: once the
 // Channel has been zeroed, the heap holds no copy of the root, its expansion
-// state or the epoch-0 keys derived from it.
+// state or the epoch-0 keys derived from it, the admission key among them.
 func TestNewChannelLeavesNoRecordRootOnTheHeap(t *testing.T) {
 	runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
@@ -114,7 +114,7 @@ func TestNewChannelLeavesNoRecordRootOnTheHeap(t *testing.T) {
 		t.Fatal(err)
 	}
 	forms := expansionFormsFromComplement(root)
-	derived := [][]byte{complemented(&c.sendChain), complemented(&c.recv.chain), complemented(&c.rekeySecret)}
+	derived := [][]byte{complemented(&c.sendChain), complemented(&c.recv.chain), complemented(&c.rekeySecret), complemented(&c.admitKey)}
 	c.Zero()
 	requireNoPadOnTheHeap(t, "the record root, its extracted PRK, the PRK's pad blocks and midstates, and the derived epoch-0 keys, after Zero", append(forms, derived...))
 }
@@ -182,8 +182,8 @@ func TestAcceptHandshakeLeavesNoLinkRootOnTheHeap(t *testing.T) {
 // derives it when it receives the answer. Once both Links are zeroed, a dump
 // holds no copy, pad block or midstate of the link-root export or of the
 // salted root, and no copy of the keys derived from that root: the two
-// epoch-0 chain keys, as the salted root gives them, and the chain keys and
-// first rekey secret each end's channel holds.
+// epoch-0 chain keys, as the salted root gives them, and the chain keys,
+// first rekey secret and admission key each end's channel holds.
 func TestAcceptHandshakeLeavesNoExpansionStateOnTheHeap(t *testing.T) {
 	runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
@@ -230,7 +230,7 @@ func TestAcceptHandshakeLeavesNoExpansionStateOnTheHeap(t *testing.T) {
 		if ch.recv.chain != recv0 {
 			t.Error("the salted root recomputed from the Link root and the salt does not give the responder's receiving chain")
 		}
-		forms = append(forms, complemented(&ch.sendChain), complemented(&ch.recv.chain), complemented(&ch.rekeySecret))
+		forms = append(forms, complemented(&ch.sendChain), complemented(&ch.recv.chain), complemented(&ch.rekeySecret), complemented(&ch.admitKey))
 	})
 	forms = append(forms, complemented(&send0), complemented(&recv0))
 	clear(send0[:])
@@ -242,7 +242,7 @@ func TestAcceptHandshakeLeavesNoExpansionStateOnTheHeap(t *testing.T) {
 	}
 	withLock(p.a, func() {
 		ch := p.a.attempt.ch.drv.ch
-		forms = append(forms, complemented(&ch.sendChain), complemented(&ch.recv.chain), complemented(&ch.rekeySecret))
+		forms = append(forms, complemented(&ch.sendChain), complemented(&ch.recv.chain), complemented(&ch.rekeySecret), complemented(&ch.admitKey))
 	})
 	clear(linkRoot[:])
 	clear(saltedRoot[:])

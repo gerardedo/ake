@@ -7,8 +7,9 @@
 // an in-memory backend: publish a signed bundle and separate signed hybrid OTK
 // records; require an explicitly trusted identity; initiate strict 4DH;
 // atomically consume and tombstone the selected private OTK; confirm with the
-// first ciphertext; replenish inventory; and rotate the signed-prekey epoch
-// with a bounded in-flight grace key.
+// first ciphertext; replenish inventory; and rotate the signed-prekey epoch,
+// keeping one in-flight grace key until the caller retires it on its own
+// schedule (DropPreviousSignedPreKey).
 //
 // Example_recordChannel uses the exported synchronous record-channel helpers
 // to carry a confirmed Session into record.Channel, demonstrate reordered
@@ -22,6 +23,16 @@
 // or as a new channel; its Advance method is the loop a deployment writes
 // around a Driver.
 //
+// In-band rekeys take their input from an exchange of a signed offer and a
+// signed answer that travel beside the channel's records, not from a
+// handshake, and run where a channel has an in-band signer.
+// RekeyRecordChannelsInband runs one, step by step, between channels from
+// EstablishInbandRecordChannels, which have their parties' identities as
+// signers; DriverLinkOptions.Inband has DriverLink's Drivers run them by
+// themselves, on their schedule, with no change to the loop, and
+// LinkPairOptions.Inband does the same for LinkPair's Links, which NewLinkPair
+// gives no signer.
+//
 // Delivery is acknowledged delivery over one record.Link, which a Link
 // leaves to the application: messages passed to Send are handed to the
 // peer's application in the order sent, across loss, duplication,
@@ -34,8 +45,13 @@
 // gone with it; when both ends make a new one at the same instant, no
 // message is handed over twice, since what the lost Deliveries held is
 // gone, and an output says anything only where a late frame of a lost
-// Delivery is the first a new one opens. Like a
-// Link it does no I/O and reads no clock. The application passes it the
+// Delivery is the first a new one opens. Like a Link it does no I/O and
+// reads no clock; over a Link with a signer, the Link's own exception
+// reaches it through the Link's calls: the context the Link gives its
+// signer ends at most a RekeyTimeout of real time after the Link's Driver
+// made it, when it began the step that signs, inside that call, which
+// bounds a signer that heeds its context and no other. The
+// application passes it the
 // frames of the record path and the time in place of Link.Receive and
 // Link.Tick, goes on running the handshakes and everything else of the
 // Link itself, and makes one call on the Delivery at a time; its calls on

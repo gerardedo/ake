@@ -342,8 +342,7 @@ func TestLinkDriverThatNeedsARebuildKeepsTheRequestStep(t *testing.T) {
 	a.canInitiate = false
 	n.fate = loseEverything
 	n.run(linkTimeout)
-	var out LinkOutput
-	withLock(a.l, func() { a.l.lost(n.now, &out) })
+	out := quietly(a.l, func() { a.l.lost(n.now) })
 	n.handle(a, out)
 	if s := a.l.Status(); s.Up || !s.Seeking || a.count(LinkDown) != 1 {
 		t.Fatalf("after the Driver needed a rebuild: %s; events %v", statusString(s), a.events)

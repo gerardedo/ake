@@ -21,9 +21,9 @@ It analyzes the construction and byte layouts described by `SPEC.md`; it is
 not a mechanized proof and does not prove that the Go implementation refines
 the model. Its TeX sources are canonical and its PDF is a derived, committed
 rendering. The reproducible PDF has SHA-256
-`6c38244271d6105915ab391c3b3f6ea345731597db15674b045a6812a34fc831`.
+`a07e5ce27d5130864af03e2130a519f901a730556871069b2d7354099d844b63`.
 Its source-and-PDF manifest has SHA-256
-`dc8308bb357e78d4667937ab042c1c274c6ec03ef7acaa3036109f3a3045972f`.
+`8751787c8cbe54caee02ca0a1de933ef3c2424ad0efe503b32a826e93a1241b4`.
 
 ## Mechanized computational games
 
@@ -63,10 +63,10 @@ selected-period statement origin after disclosure of the next evolving state.
 CryptoVerif derives each bound from the interfaces the game names.
 [RESULTS.md](formal/cryptoverif/RESULTS.md) records the proved queries, the
 bounds the run printed and the exact source manifest. CryptoVerif 2.13 ran
-28 source games in 46 configurations and proved 76 query instances. The
-checker rejected 131 proof or model mutations and three complete-clause
+32 source games in 51 configurations and proved 91 query instances. The
+checker rejected 156 proof or model mutations and three complete-clause
 mutations. The checked source manifest has SHA-256
-`739527b29f66efc16e33da0959ac9ec111345027d771522cd36fb30d50a0becc`.
+`c167707c131988dcddc4cb7c579ab54bcc657a9167f4c119105d1074b8e8b8f9`.
 
 The two rekey-route games, confirmation-origin game, restored-Link game and
 salt-trial game use one 48-byte PRK per hidden uniform 32-byte root. The
@@ -145,7 +145,7 @@ The [ProVerif models](formal/proverif/README.md) exercise authentication,
 secrecy, compromise and state-boundary claims against an active Dolev–Yao
 attacker. The model guide identifies the bounded and structural checks and
 the expected attacks. [RESULTS.md](formal/proverif/RESULTS.md) records the
-result vectors and exact source manifest. The envelope-origin model permits chosen-ciphertext signing after disclosure of the sender’s encryption inputs and an attacker-selected signing seed. Separate reachability guards require signing and consumption under each of the two disclosures. Its correspondence binds the complete handshake commitment, both prekey identifiers, nonce, AAD and ciphertext. The secrecy and crossing models use the actual symbolic AEAD. The statement models add bounded certificate and old-position origin, joint successor-certificate and predecessor-signature origin under one fixed predecessor, and the expected single-use attack after state rollback. The symbolic models use one SHA-384 constructor for both envelope content hashes and other protocol hashing. ProVerif 2.05 matched all 336 planned outcomes across 28 models in typed and default untyped modes. RESULTS.md records the current vectors, source and replay-plan digests.
+result vectors and exact source manifest. The envelope-origin model permits chosen-ciphertext signing after disclosure of the sender’s encryption inputs and an attacker-selected signing seed. Separate reachability guards require signing and consumption under each of the two disclosures. Its correspondence binds the complete handshake commitment, both prekey identifiers, nonce, AAD and ciphertext. The secrecy and crossing models use the actual symbolic AEAD. The statement models add bounded certificate and old-position origin, joint successor-certificate and predecessor-signature origin under one fixed predecessor, and the expected single-use attack after state rollback. The symbolic models use one SHA-384 constructor for both envelope content hashes and other protocol hashing. ProVerif 2.05 matched all 408 planned outcomes across 29 models in typed and default untyped modes. RESULTS.md records the current vectors, source and replay-plan digests.
 
 The models reason in their ideal symbolic setting. They do not supply concrete
 probability bounds, timing behavior, Go memory behavior or a proof about the
@@ -181,6 +181,123 @@ Tests establish behavior on the executions they run. Fuzzing and seeded search
 find counterexamples but do not prove their absence. The project is not a
 FIPS-validated cryptographic module, and successful FIPS-mode tests do not make
 it one.
+
+## In-band rekeys
+
+An in-band rekey (SPEC section 11) derives its next epoch from the carried rekey
+secret and a rekey input exactly as a rekey from a handshake does from a Session
+export, and confirms and activates it the same way. That shared part is in the
+layers above, with the second input given: the computational argument and the
+CryptoVerif games treat the record rekey's combination of its two inputs
+(either-input rekey privacy) and the origin of its confirmations, and the
+ProVerif models `record.pv`, `rekeyconfirm.pv` and `rekeyprocedure.pv` check the
+two-input rekey boundary, the confirmations and the procedure of one epoch
+transition. What is particular to the in-band rekey is in the computational
+argument, as a handwritten, conditional argument, and four CryptoVerif games
+check selected steps of it. It argues that the rekey input, derived from the
+ML-KEM-1024 and the X25519 shared secrets of the exchange under a transcript
+salt, is indistinguishable from uniform when either shared secret stays hidden:
+from ML-KEM security on one route and from the X25519 premise on the other, both
+with the derivation modeled as a second random oracle, so that the two routes
+are results of one experiment. Beside that it gives a reading of the ML-KEM
+route without the oracle, from a compression premise that no other premise of
+the note implies; that reading is a separate statement, and nothing rests on it.
+It argues that an offer and an answer verify only when the signer of the
+identity the founding handshake authenticated signed them for this binding and
+channel instance, which is a statement about that identity's signatures and not
+about who holds or can use its signer; and that the admission key and the
+channel instance identifier are separate from the epoch's keys. It states the
+four cases that section 17 names separately: a reveal of the active Channel
+state, which the next in-band rekey that completes heals where the holder has
+neither identity key and no use of either endpoint's signer; a reveal of a
+pending value, which exposes what that value determines and what descends from
+it, where no one such value by itself gives an epoch of another transition: a
+candidate's epoch root gives that epoch's chains, admission key and confirmation
+values and not its carried rekey secret; a whole candidate, a staged or
+committed transition, or an answer being made once its epoch is derived holds
+both and exposes that transition, and where the Channel then follows that
+transition, the one after it rests only on a rekey input that stays hidden,
+while a discarded or superseded candidate leaves the carried rekey secret of the
+followed transition as it was; a staged receive state lets its holder read and
+forge the records of the next epoch in one direction at the positions its
+derived keys determine; and an outstanding offer, or an answer being made before
+its epoch is derived, from the moment the call has drawn its X25519 scalar,
+exposes the rekey input of the exchange, which gives the next epoch only
+together with the carried rekey secret of the epoch that the exchange starts
+from; use of the signer together with the Channel's state, against which no
+in-band rekey heals, while use of the signer without that state leaves the
+carried secret's protection in place; and delay alone, which affects completion
+only. For a holder of Channel state that blocks frames it states the bounds of a
+Driver and of a Link, and no completion. The argument is for a classical
+adversary and does not prove that the implementation refines its state premises.
+The four CryptoVerif games check selected steps under the interfaces their
+README names. Two concern the rekey input, one for each route: the two endpoints
+of an exchange derive one rekey input, and it is secret at either. Both take the
+derivation as a random oracle, the transcript hash as an injective constructor
+and ML-KEM as perfectly correct, so their bounds have no term for the note's
+transcript collision or decapsulation failure. The ML-KEM route's game assumes
+ML-KEM IND-CCA, with many challenge encapsulations where the note has one, and
+gives out the X25519 scalars. The X25519 route's game gives out the ML-KEM seed
+and coins and assumes, in place of the X25519 premise, a Gap-DH interface for a
+group of prime order with curve inputs only. The third game proves the secrecy
+of a root's chain seeds, initial carried secret, admission key and channel
+instance identifier, each against a party that holds the other four, and of the
+chain seeds and the carried secret against a party that is given the admission
+key and the identifier. The fourth proves, through each signature component,
+that an accepted offer or answer has a signature of the peer identity on the
+same binding, channel instance and cores. The two games on the rekey input have
+one offer slot. None of the four has Channel state or lets the party choose to
+reveal a pending value; the two on the rekey input give out the values named
+above by construction. They do not establish the state premises, the attribution
+of a signature to an honest Channel life, the four cases or a sum over routes.
+
+One ProVerif model, `inband.pv`, contains the exchange in the ideal symbolic
+setting, with a Channel's root taken as a fresh value that its two endpoints
+hold, any number of offers and answers toward one next epoch and attempt values
+that the attacker chooses. Its thirteen holds are structural checks. Against a
+party without the Channel's state that holds both identity keys and the secrets
+of every offer and answer, the next epoch stays secret and no frame passes the
+admission tag other than one the peer made. Against a holder of the active state
+of two Channels that share their identities and binding, with neither identity
+key and no use of a signer, the next epoch of an in-band rekey that completes
+stays secret, an endpoint accepts only an offer or an answer that a call of its
+peer signed for the same binding, channel instance and cores, and the initiator
+activates only a transition the responder committed to. Where the two endpoints
+follow one in-band exchange that they ran honestly and outside the attacker's
+scheduling, and whose whole candidate is disclosed, the epoch after a further
+in-band rekey stays secret; where that candidate's epoch root alone is disclosed
+it stays secret also when the secrets of every offer and answer of that further
+rekey are disclosed. Given a replacement, a Channel that replaces one, its root
+taken as fresh and with no handshake, keeps its records secret from a party that
+holds the replaced Channel's state and exchange secrets and has the use of both
+in-band signers. Seven controls find the attacks the cases predict: the holder
+reads the epoch it holds and has a frame of its own reach the responder's
+signature check; with the use of the initiator's in-band signer it has an offer
+of its own accepted and reads the next epoch; a disclosed candidate's own epoch
+is read; and a whole candidate with the secrets of the further exchange gives
+the epoch after it. The model has no order of attempts, no limit, no timer and
+no handshake, so it says nothing about completion, about the Driver's and the
+Link's bounds, about whether a seek for a new channel is answered or about the
+handshake that replaces a channel. Of the pending values of section 17 it
+expresses a candidate's epoch root and a whole candidate, each for that one
+candidate which the endpoints follow, and the secrets of an offer and of an
+answer being made, which one setting releases for both sides of every exchange
+once its frame is sent, an offer that nobody answers included. It does not
+express a candidate that is discarded or superseded, the derived epoch of an
+answer that is being signed or a disclosure during an answer that is never sent.
+No TLA+ model contains the in-band exchange.
+
+Beside the argument, the games and the model, the claim in section 17 rests on
+the argument of section 11 and on the byte conformance and the executable tests.
+The record vectors pin the offers, answers, transcripts and rekey inputs of two
+exchanges, and the conformance module reproduces the ML-DSA-87 component of each
+of their signatures under the in-band labels with CIRCL. The record package's
+tests alter the fields of an offer and of an answer and require the refusal
+section 11 specifies, give a party a copy of a channel's state and no identity
+key, and hold the Driver's schedule and limits and the Link's escalation,
+identity check and key age limit to sections 12 and 13; the reference package
+runs in-band rekeys between two Channels, between two Drivers and under two
+Deliveries.
 
 ## Boundaries common to every layer
 
@@ -235,9 +352,12 @@ vector and secret-state compression premises, the layout-specific
 DPRF-SHA384 premise and the fixed inner compression restriction on hidden
 32-byte roots, the rollback-aware Session-root switches required by the
 fixed-family Link-base replacement premise, and its unrestricted ideal-center
-mask coupling. The note gives classical
-ideal-cipher diagnostics for the last
-two compression layouts; these are not concrete full-round SHA-384 or quantum
+mask coupling, and the second random oracle that models the derivation of
+the in-band rekey input, with the inner compression premise of the reading
+that does without it. The note gives classical
+ideal-cipher diagnostics for the DPRF-SHA384 and 32-byte-root compression
+layouts and none for the in-band one; these are not concrete full-round
+SHA-384 or quantum
 bounds. The record/Link inner message has 160 bytes and the handshake inner
 message has 288 bytes.
 

@@ -4,6 +4,7 @@ package reference
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
@@ -36,6 +37,14 @@ func channelContext(initiatorID, responderID, channelID string) (string, []byte,
 // This helper demonstrates orchestration, not a transport. A real application
 // sends the initial message, challenge, and confirmation over its own framed
 // protocol while preserving the same checks and ownership transitions.
+//
+// The challenge states no purpose. EstablishRecordChannels and
+// RekeyRecordChannels use this helper for a new channel and for a rekey
+// alike, and the responder tells the two apart only because one call runs
+// both ends. A responder that receives handshakes from another process reads
+// the purpose from the first record instead, which the initiator seals with
+// record.SealHandshakePurpose and the responder opens with
+// record.OpenHandshakePurpose, as DriverLink does.
 func EstablishConfirmedSessions(initiator, responder *Party, channelID string) (*ake.Session, *ake.Session, []byte, error) {
 	if err := initiator.checkOpen(); err != nil {
 		return nil, nil, nil, err
@@ -106,17 +115,39 @@ func EstablishConfirmedSessions(initiator, responder *Party, channelID string) (
 // into matching process-lifetime record channels. The returned AAD includes
 // channelID and should accompany every record in this illustrative channel.
 func EstablishRecordChannels(initiator, responder *Party, channelID string) (*record.Channel, *record.Channel, []byte, error) {
+	return establishRecordChannels(initiator, responder, channelID, nil, nil)
+}
+
+// EstablishInbandRecordChannels is EstablishRecordChannels for channels that
+// run in-band rekeys: each channel has its party's identity as its in-band
+// signer (record.ChannelOptions.Signer), which signs that endpoint's offers
+// and answers. RekeyRecordChannelsInband rekeys such a pair. A Party.Restart
+// zeroes the identity the channels were given, as a restart ends the
+// process that held them: establish the channels again after it.
+func EstablishInbandRecordChannels(initiator, responder *Party, channelID string) (*record.Channel, *record.Channel, []byte, error) {
+	if err := initiator.checkOpen(); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := responder.checkOpen(); err != nil {
+		return nil, nil, nil, err
+	}
+	return establishRecordChannels(initiator, responder, channelID, initiator.identity, responder.identity)
+}
+
+// establishRecordChannels is EstablishRecordChannels with the in-band signer
+// of each channel, nil for none.
+func establishRecordChannels(initiator, responder *Party, channelID string, initiatorSigner, responderSigner ake.InbandSigner) (*record.Channel, *record.Channel, []byte, error) {
 	initiatorSession, responderSession, aad, err := EstablishConfirmedSessions(initiator, responder, channelID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	initiatorRecords, err := record.NewChannel(initiatorSession, record.ChannelOptions{})
+	initiatorRecords, err := record.NewChannel(initiatorSession, record.ChannelOptions{Signer: initiatorSigner})
 	if err != nil {
 		initiatorSession.Zero()
 		responderSession.Zero()
 		return nil, nil, nil, err
 	}
-	responderRecords, err := record.NewChannel(responderSession, record.ChannelOptions{})
+	responderRecords, err := record.NewChannel(responderSession, record.ChannelOptions{Signer: responderSigner})
 	if err != nil {
 		initiatorRecords.Zero()
 		responderSession.Zero()
@@ -269,12 +300,28 @@ func rekeyRecordChannels(initiator, responder *Party, initiatorRecords, responde
 	if err := initiatorRecords.VerifyRekeyConfirmation(received); err != nil {
 		return withdraw(confirmationsDiffer(err))
 	}
+	return activateRekey(initiatorRecords, responderRecords, confirmation.Epoch, aad, hooks.afterActivation)
+}
+
+// activateRekey is the end of a rekey whose reply has verified: the
+// initiator activates and seals one constant record on the new epoch, the
+// responder opens it and follows, and answers with a record of its own,
+// which the initiator opens. Every failure zeroes both channels, since the
+// initiator has activated or is about to, and returns the error. It returns
+// epoch, which both channels activated. afterActivation, which tests set,
+// runs once both have activated and fails the rekey with its error.
+func activateRekey(initiatorRecords, responderRecords *record.Channel, epoch uint32, aad []byte, afterActivation func() error) (uint32, error) {
+	rebuild := func(err error) (uint32, error) {
+		initiatorRecords.Zero()
+		responderRecords.Zero()
+		return 0, err
+	}
 	// The initiator activates first; its first record lets the responder follow.
 	activated, err := initiatorRecords.ActivateRekey()
 	if err != nil {
 		return rebuild(err)
 	}
-	if activated != confirmation.Epoch {
+	if activated != epoch {
 		return rebuild(fmt.Errorf("reference: activated rekey epochs differ"))
 	}
 	first, err := initiatorRecords.Seal([]byte("rekey-initiator-confirmed"), aad)
@@ -292,11 +339,11 @@ func rekeyRecordChannels(initiator, responder *Party, initiatorRecords, responde
 	if err != nil {
 		return rebuild(err)
 	}
-	if followed != confirmation.Epoch {
+	if followed != epoch {
 		return rebuild(fmt.Errorf("reference: activated rekey epochs differ"))
 	}
-	if hooks.afterActivation != nil {
-		if err := hooks.afterActivation(); err != nil {
+	if afterActivation != nil {
+		if err := afterActivation(); err != nil {
 			return rebuild(err)
 		}
 	}
@@ -311,5 +358,158 @@ func rekeyRecordChannels(initiator, responder *Party, initiatorRecords, responde
 	if !bytes.Equal(opened, []byte("rekey-responder-confirmed")) {
 		return rebuild(fmt.Errorf("reference: unexpected responder rekey confirmation"))
 	}
-	return confirmation.Epoch, nil
+	return epoch, nil
+}
+
+// RekeyRecordChannelsInband runs one in-band rekey between two record
+// channels that have in-band signers, as EstablishInbandRecordChannels makes
+// them, and returns the new epoch. Its input comes from the exchange of the
+// offer and the answer, not from a handshake: it needs no Party, no bundle
+// and no one-time prekey. The initiator makes a signed offer
+// (OfferInbandRekey); the responder checks its admission tag and its
+// signature against the initiator's identity and answers with a signed
+// answer of its own (AnswerInbandRekey), keeping the result as its in-band
+// candidate; the initiator checks the answer the same way and stages the
+// transition (CompleteInbandRekey). From there the steps are those of
+// RekeyRecordChannels: the confirmation, the responder's reply, the
+// initiator's activation and its first record on the new epoch, the
+// responder's activation and its record in answer, so that both receive
+// directions have promoted when the helper returns and the next rekey may
+// begin.
+//
+// The helper is a synchronous script of those steps, each made once, in
+// order, over an exchange that loses nothing. It is not what a deployment
+// runs: record.Driver and record.Link carry out the same steps as a state
+// machine on timers, which resends what is lost, times an attempt out and
+// limits the work a peer can cause.
+//
+// Each message travels in its wire form and is decoded at the receiver. The
+// offer and the answer carry their own admission tag and signature, and the
+// confirmation and the reply prove themselves by their tags, so none of them
+// is sealed: they are sent as a Driver sends them, outside the records. The
+// two records that end the rekey are sealed with no associated data.
+//
+// Before the initiator activates, a failure is withdrawn as in
+// RekeyRecordChannels: the initiator calls AbortRekey, which withdraws its
+// offer or its staged transition, and both channels stay usable on their
+// current epoch. A refused offer or answer is such a failure. The error then
+// is the refusal: one matching record.ErrAuthentication for an admission
+// tag that does not verify, as for a frame altered on the way, and
+// record.ErrInbandSignature, which matches record.ErrAuthentication too, for
+// a signature that is not the peer's identity's. A responder that has answered
+// keeps its in-band candidate until the next offer, whose attempt number is
+// higher, replaces it, so the next call simply succeeds. A CompleteInbandRekey
+// that fails once it has released the offer, as a fault of its derivation
+// would, has withdrawn the offer itself: AbortRekey then finds nothing
+// (record.ErrRekeyState), and the helper returns the failure with both
+// channels usable. Any other failure of the withdrawal, and any failure after
+// the initiator has activated, zeroes both channels. Where a signer panics,
+// whatever the value, or calls runtime.Goexit, the initiator's offer is
+// withdrawn before the panic reaches the caller or the goroutine ends.
+//
+// The helper keeps none of the limits a caller of a Channel without a
+// Driver keeps on in-band work (AnswerInbandRekey, and SPEC.md section 11,
+// "What the caller bounds"), and so bounds no work: each call runs a whole
+// in-band rekey at once, however soon after the last one, as the two calls
+// in a row of Example_recordChannelInband do. It is not to be copied as it
+// is. A deployment either keeps the limits itself, as
+// ExampleChannel_inbandRekey in package record does, or uses record.Driver,
+// which keeps them and schedules in-band rekeys by itself. Where the
+// initiator refuses to make an offer, the helper returns that refusal and
+// nothing else changes: an error wrapping ake.ErrUsage for channels without
+// a signer, and record.ErrRekeyState while the initiator's receiving
+// direction is not yet on its sending epoch, as after a rekey until it opens
+// the responder's first record of the new epoch, or while it has an offer or
+// a transition outstanding. A channel fresh from the handshake may rekey at
+// once.
+func RekeyRecordChannelsInband(initiator, responder *record.Channel) (uint32, error) {
+	return rekeyRecordChannelsInband(initiator, responder, rekeyRecordChannelsInbandHooks{})
+}
+
+// rekeyRecordChannelsInbandHooks lets package tests alter the offer and the
+// answer in transit. Production calls pass zero hooks.
+type rekeyRecordChannelsInbandHooks struct {
+	rewriteOffer, rewriteAnswer func(wire []byte) []byte
+}
+
+func rekeyRecordChannelsInband(initiatorRecords, responderRecords *record.Channel, hooks rekeyRecordChannelsInbandHooks) (uint32, error) {
+	// The helper waits for its signers as long as they take; a deployment
+	// bounds the wait, as a Driver does.
+	ctx := context.Background()
+	offer, err := initiatorRecords.OfferInbandRekey(ctx)
+	if err != nil {
+		// Nothing is outstanding: an offer that fails once its attempt is
+		// reserved withdraws it by itself.
+		return 0, err
+	}
+	// Whatever ends the exchange other than its return, a panic of a signer
+	// whatever its value, or runtime.Goexit, the initiator's offer does not
+	// stay outstanding behind it. A panic goes on to the caller.
+	returned := false
+	defer func() {
+		if !returned {
+			_ = initiatorRecords.AbortRekey()
+		}
+	}()
+	epoch, err := exchangeInband(ctx, initiatorRecords, responderRecords, offer, hooks)
+	returned = true
+	return epoch, err
+}
+
+// exchangeInband is RekeyRecordChannelsInband once the initiator has made
+// its offer.
+func exchangeInband(ctx context.Context, initiatorRecords, responderRecords *record.Channel, offer record.InbandOffer, hooks rekeyRecordChannelsInbandHooks) (uint32, error) {
+	// withdraw withdraws what the initiator has outstanding, its offer or
+	// the transition it staged. ErrRekeyState from AbortRekey means it has
+	// nothing: a CompleteInbandRekey that failed after it released the offer
+	// withdrew it already, and the channels stay usable. Any other failure
+	// leaves the pair unable to agree on its next transition, and the
+	// channels are zeroed.
+	withdraw := func(cause error) (uint32, error) {
+		if err := initiatorRecords.AbortRekey(); err != nil && !errors.Is(err, record.ErrRekeyState) {
+			initiatorRecords.Zero()
+			responderRecords.Zero()
+			return 0, errors.Join(cause, fmt.Errorf("reference: abort initiator rekey: %w", err))
+		}
+		return 0, cause
+	}
+	rewrite := func(wire []byte, hook func([]byte) []byte) []byte {
+		if hook == nil {
+			return wire
+		}
+		return hook(wire)
+	}
+	receivedOffer, err := record.UnmarshalInbandOffer(rewrite(offer.Marshal(), hooks.rewriteOffer))
+	if err != nil {
+		return withdraw(err)
+	}
+	answer, err := responderRecords.AnswerInbandRekey(ctx, receivedOffer)
+	if err != nil {
+		// The responder drops an offer it refuses and sends nothing; the
+		// initiator, which gets no answer, withdraws.
+		return withdraw(err)
+	}
+	receivedAnswer, err := record.UnmarshalInbandAnswer(rewrite(answer.Marshal(), hooks.rewriteAnswer))
+	if err != nil {
+		return withdraw(err)
+	}
+	confirmation, err := initiatorRecords.CompleteInbandRekey(receivedAnswer)
+	if err != nil {
+		return withdraw(err)
+	}
+	received, err := record.UnmarshalRekeyConfirmation(confirmation.Marshal())
+	if err != nil {
+		return withdraw(err)
+	}
+	reply, err := responderRecords.AcceptRekeyConfirmation(received)
+	if err != nil {
+		return withdraw(errors.Join(fmt.Errorf("reference: rekey confirmations differ"), err))
+	}
+	if received, err = record.UnmarshalRekeyConfirmation(reply.Marshal()); err != nil {
+		return withdraw(err)
+	}
+	if err := initiatorRecords.VerifyRekeyConfirmation(received); err != nil {
+		return withdraw(errors.Join(fmt.Errorf("reference: rekey confirmations differ"), err))
+	}
+	return activateRekey(initiatorRecords, responderRecords, confirmation.Epoch, nil, nil)
 }

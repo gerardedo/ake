@@ -69,7 +69,9 @@ type Envelope struct {
 // The backend implements both prekey.Backend and ake.OneTimePreKeyStore. Its
 // monotonic tombstones are the rollback-sensitive state that prevents a
 // restored private record from being honoured twice. Party itself does not
-// implement the store, so holding a *Party never yields a private one-time key.
+// implement the store, so a *Party is no ake.OneTimePreKeyStore. Export,
+// which copies the party's durable state for a restart, is the one method
+// that hands out private keys, its unused one-time prekeys among them.
 //
 // After Close, every error-returning operation except the idempotent Close
 // reports ErrPartyClosed; accessors such as PublicIdentity and GroupKeyID
@@ -129,23 +131,29 @@ type partyKeys struct {
 	groupKey   []byte
 	pendingKey []byte
 
-	// Eternal initial key, derived deterministically from the cluster
-	// secret and never rotated — the last-resort recovery epoch every
-	// member can always reconstruct (see Cluster recovery).
+	// Eternal initial key, which NewCluster derives once from the cluster
+	// secret and Join copies to every member, never rotated — the
+	// last-resort recovery epoch every member holds (see Cluster recovery).
 	initialKey []byte
 }
 
 type pendingHandshake struct {
 	initiator ake.PublicIdentity
 	session   *ake.PendingSession
-	timer     *time.Timer
-	order     *list.Element
+	// deadline is when the entry expires. The timer removes the entry then,
+	// and a retry that takes the lock before the timer's callback checks it
+	// itself.
+	deadline time.Time
+	timer    *time.Timer
+	order    *list.Element
 }
 
 // heldRotation is a prepared candidate epoch that has not reached a terminal
-// state. prekey forbids dropping it: after an attempted Stage or a definite
-// ErrNotPublished only Abort may follow, and after an ambiguous Publish only
-// another Publish of the same Rotation may follow.
+// state. prekey forbids dropping it. After a failed Stage it permits Stage
+// again or Abort, after a definite ErrNotPublished Publish again or Abort,
+// and after an ambiguous Publish only another Publish of the same Rotation.
+// This reference resolves the first two cases by Abort, which is its own
+// choice and not a rule of prekey.
 type heldRotation struct {
 	rotation  *prekey.Rotation
 	abort     bool  // resolve by Abort rather than Publish; set until Stage succeeds
@@ -222,13 +230,18 @@ func NewParty(id string, dir *Directory) (*Party, error) {
 	}, nil
 }
 
-// Restart reconstructs the identity and prekey.Manager from the backend's
-// authoritative state. It simulates a process restart while keeping this
-// in-memory backend alive: volatile handshake fingerprints are lost, but OTK
+// Restart rebuilds the identity from the private and public values of the
+// live identity it replaces, which stand in for a deployment's separately
+// stored identity and its trusted public pin, and rebuilds the
+// prekey.Manager from the backend's authoritative state. It simulates a
+// process restart while keeping this in-memory backend alive: volatile
+// handshake fingerprints and retained pending handshakes are lost, but OTK
 // tombstones, the timestamp floor with the context and party kept beside
-// it, completed replenishment IDs, and current and grace epochs survive.
-// Record channels are independent process-lifetime objects and must be
-// established again by the caller.
+// it, the floors of the peers' bundles this party verified, completed
+// replenishment IDs, and current and grace epochs survive. Record channels
+// are independent process-lifetime objects and must be established again by
+// the caller. Party.Export and RestoreParty restart a party from separately
+// stored state instead, with a new Party.
 //
 // A held replenishment or rotation (see Publish) is settled first, and Restart
 // refuses while either remains unsettled: a real restart loses the Rotation,
@@ -596,6 +609,27 @@ func (p *Party) settleReplenishment() error {
 	return nil
 }
 
+// untrust withdraws the identity configured for peerID: it removes the pin,
+// and evicts and zeroes every pending handshake retained for the identity
+// that was pinned, so that nothing admitted under the withdrawn pin can
+// still release plaintext. Cluster.Leave and the rollback of a failed
+// Cluster.Join call it.
+func (p *Party) untrust(peerID string) {
+	withdrawn, ok := p.peers[peerID]
+	if !ok {
+		return
+	}
+	delete(p.peers, peerID)
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	for key, pending := range p.pending {
+		if pending.initiator == withdrawn {
+			p.removePendingHandshakeLocked(key, pending)
+			pending.session.Zero()
+		}
+	}
+}
+
 func (p *Party) trustedIdentity(peerID string) (ake.PublicIdentity, error) {
 	key, ok := p.peers[peerID]
 	if !ok {
@@ -611,9 +645,10 @@ func (p *Party) retireOneTimeKey(id ake.OneTimePreKeyID) {
 }
 
 // handshakeAAD binds the two party names into the AEAD as application
-// context. The Session already binds its transcript — both identity keys, the
-// ephemeral, and the KEM contribution — itself, so this only adds what the
-// library does not know: the names the application has chosen for each side.
+// context. The Session already binds its transcript — both party ids, both
+// identity keys, the ephemeral, and the KEM contribution — itself, so the
+// names here repeat what the handshake binds: an application framing choice
+// that ties each record to its sender and recipient by name as well.
 func handshakeAAD(senderID, recipientID string) ([]byte, error) {
 	return ake.BuildAAD([]byte(senderID), []byte(recipientID))
 }
@@ -775,7 +810,7 @@ func (p *Party) retainPendingHandshake(key string, initiator ake.PublicIdentity,
 			panic("reference: full pending-handshake cache has no entry to evict")
 		}
 	}
-	pending := &pendingHandshake{initiator: initiator, session: session}
+	pending := &pendingHandshake{initiator: initiator, session: session, deadline: time.Now().Add(pendingHandshakeTTL)}
 	p.pending[key] = pending
 	pending.order = p.pendingOrder.PushBack(key)
 	pending.timer = time.AfterFunc(pendingHandshakeTTL, func() {
@@ -783,12 +818,36 @@ func (p *Party) retainPendingHandshake(key string, initiator ake.PublicIdentity,
 	})
 }
 
-func (p *Party) retryPendingHandshake(key string, nonce, ciphertext, aad []byte) (plaintext []byte, found bool, err error) {
+// retryPendingHandshake opens a retransmitted first record through the
+// PendingSession retained under key. An entry whose deadline has passed is
+// removed and zeroed and reported as not found, so the record goes on as
+// one with nothing retained. The entry releases plaintext only while msg's
+// initiator name is still pinned to the identity that msg carries and that
+// the entry was admitted under. Where the pin was removed or changed, the
+// entry is removed and zeroed and the record is refused, as a fresh
+// handshake from that initiator would be.
+func (p *Party) retryPendingHandshake(key string, msg *ake.InitialMessage, nonce, ciphertext, aad []byte) (plaintext []byte, found bool, err error) {
 	p.pendingMu.Lock()
 	defer p.pendingMu.Unlock()
 	pending := p.pending[key]
 	if pending == nil {
 		return nil, false, nil
+	}
+	if !time.Now().Before(pending.deadline) {
+		// The timer's callback has not run yet; the entry has expired all
+		// the same.
+		p.removePendingHandshakeLocked(key, pending)
+		pending.session.Zero()
+		return nil, false, nil
+	}
+	trusted, err := p.trustedIdentity(msg.InitiatorID)
+	if err == nil && (trusted != msg.IdentityKey || trusted != pending.initiator) {
+		err = fmt.Errorf("%w: peer %q", ErrIdentityPinMismatch, msg.InitiatorID)
+	}
+	if err != nil {
+		p.removePendingHandshakeLocked(key, pending)
+		pending.session.Zero()
+		return nil, true, err
 	}
 	sess, plaintext, err := pending.session.Open(nonce, ciphertext, aad)
 	if err != nil {
@@ -855,7 +914,9 @@ func (p *Party) initiateSession(recipientID, appInfo string) (*ake.Session, *ake
 
 // fetchVerifiedPeer fetches the recipient's bundle and reserves one of its
 // one-time prekeys, and verifies both against the explicitly trusted
-// identity. Every handshake toward a peer starts here.
+// identity. The bundle must also be no older than the newest bundle of that
+// peer this party verified before (VerifyOptions.MinTimestamp), a floor the
+// backend keeps across Restart. Every handshake toward a peer starts here.
 func (p *Party) fetchVerifiedPeer(recipientID string) (*ake.VerifiedBundle, *ake.VerifiedOneTimePreKey, error) {
 	if err := p.checkOpen(); err != nil {
 		return nil, nil, err
@@ -881,6 +942,10 @@ func (p *Party) fetchVerifiedPeer(recipientID string) (*ake.VerifiedBundle, *ake
 	if bundle.IdentityKey != trusted {
 		return nil, nil, fmt.Errorf("%w: peer %q", ErrIdentityPinMismatch, recipientID)
 	}
+	// The rollback floor: no bundle older than the newest one verified for
+	// this peer, its pinned identity and this context is accepted, however
+	// young. It advances, and never goes back, once a bundle has verified.
+	floor := peerFloorKey{party: recipientID, identity: trusted, context: SignContext}
 	verifiedBundle, err := bundle.Verify(ake.VerifyOptions{
 		Context:          SignContext,
 		ExpectedPartyID:  recipientID,
@@ -888,10 +953,12 @@ func (p *Party) fetchVerifiedPeer(recipientID string) (*ake.VerifiedBundle, *ake
 		Now:              time.Now().UTC(),
 		MaxAge:           24 * time.Hour,
 		MaxFutureSkew:    verificationFutureSkew,
+		MinTimestamp:     p.backend.peerFloor(floor),
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	p.backend.advancePeerFloor(floor, verifiedBundle.Timestamp())
 	otk, err := ake.UnmarshalOneTimePreKey(otkWire)
 	if err != nil {
 		return nil, nil, err
@@ -911,8 +978,13 @@ func (p *Party) fetchVerifiedPeer(recipientID string) (*ake.VerifiedBundle, *ake
 // retains that PendingSession for a bounded time. A retransmission carrying
 // the same authenticated content is routed directly back to PendingSession.Open
 // rather than through Accept again, even when it has another valid randomized
-// signature witness. Once that state expires, the sender needs a fresh
-// handshake and OTK.
+// signature witness. That Open runs only while the initiator's name is still
+// pinned to the identity the entry was admitted under; otherwise Receive
+// removes and zeroes the entry and refuses the record with ErrIdentityUnknown
+// or ErrIdentityPinMismatch. A retry whose record does not open neither
+// removes the entry nor extends its lifetime. Once that state expires, at
+// its deadline, which a retry that finds the deadline passed also enforces,
+// the sender needs a fresh handshake and OTK.
 //
 // During a rotation grace window it selects the signed prekey the initiator
 // named (msg.SignedPreKeyID) from the current and previous pairs, rather than
@@ -961,7 +1033,7 @@ func (p *Party) Receive(env *Envelope) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if pt, found, err := p.retryPendingHandshake(pendingID, env.Nonce, env.Ciphertext, aad); found {
+	if pt, found, err := p.retryPendingHandshake(pendingID, msg, env.Nonce, env.Ciphertext, aad); found {
 		if err != nil {
 			return nil, err
 		}

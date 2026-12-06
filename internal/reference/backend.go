@@ -35,6 +35,13 @@ type partyBackend struct {
 	// party.
 	floorContext string
 	floorPartyID string
+	// peerFloors is the other side of rollback protection: for each peer
+	// this party sends to, the newest bundle timestamp it has verified,
+	// scoped to the peer's name, its pinned identity and the signing
+	// context. It is kept here, beside the floor of the party's own epochs,
+	// because Restart keeps this backend as its stand-in for durable
+	// storage; a deployment keeps it in its durable state.
+	peerFloors map[peerFloorKey]time.Time
 	// lookupCopies counts the records Lookup copied for its caller, the
 	// placeholder's included (lookupRecord).
 	lookupCopies int
@@ -55,6 +62,14 @@ type storedEpoch struct {
 	otks   map[ake.OneTimePreKeyID]*ake.OneTimePreKeyPair
 }
 
+// peerFloorKey scopes a verifier's rollback floor to one peer name, the
+// identity pinned for it and the context the peer signs its bundles with.
+type peerFloorKey struct {
+	party    string
+	identity ake.PublicIdentity
+	context  string
+}
+
 func newPartyBackend(partyID string, dir *Directory, identity *ake.Identity) *partyBackend {
 	return &partyBackend{
 		partyID:    partyID,
@@ -64,6 +79,29 @@ func newPartyBackend(partyID string, dir *Directory, identity *ake.Identity) *pa
 		otks:       make(map[ake.OneTimePreKeyID]*ake.OneTimePreKeyPair),
 		tombstones: make(map[ake.OneTimePreKeyID]struct{}),
 		completed:  make(map[prekey.BatchID]ake.SignedPreKeyID),
+		peerFloors: make(map[peerFloorKey]time.Time),
+	}
+}
+
+// peerFloor returns the floor recorded for key, or the zero time, which
+// VerifyOptions.MinTimestamp takes as no floor, before the first bundle of
+// that peer has verified.
+func (b *partyBackend) peerFloor(key peerFloorKey) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.peerFloors[key]
+}
+
+// advancePeerFloor raises the floor for key to timestamp, and never lowers
+// it.
+func (b *partyBackend) advancePeerFloor(key peerFloorKey, timestamp time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.peerFloors == nil {
+		b.peerFloors = make(map[peerFloorKey]time.Time)
+	}
+	if floor, ok := b.peerFloors[key]; !ok || timestampBefore(floor, timestamp) {
+		b.peerFloors[key] = timestamp
 	}
 }
 
@@ -438,6 +476,7 @@ func (b *partyBackend) destroy() {
 	}
 	clear(b.tombstones)
 	clear(b.completed)
+	clear(b.peerFloors)
 	b.currentID = ake.SignedPreKeyID{}
 	b.previousID = ake.SignedPreKeyID{}
 	b.identity = nil

@@ -6,62 +6,68 @@ symbolic models, conformance work and executable tests, see
 models, which interface stands for which premise of the computational note,
 and what the games leave out.
 
-CryptoVerif 2.13 proved all 28 source games in 46 positive configurations.
-The 76 query instances comprise 64 cryptographic and 12 structural results.
-The authentication runs prove four origin correspondences separately through
-ML-DSA and Ed25519, including with the post-quantum
-library for ML-DSA. The mixed-mode runs prove five correspondences in each
-configuration for Session and Envelope inputs competing for one take. The
-remaining runs cover the selected post-quantum and classical secrecy routes,
-the modular post-quantum KDF, its repeated-query aggregate interface and a
-bounded exact-KDF first-record bridge, first-record and reply confirmation,
-accepted DH4 forward secrecy, either-input rekey secrecy, a bounded chain,
-rekey-tag origin, later Session records, selected restored-Link and salt-trial
-privacy experiments, a fixed-point repeated-query KDF equivalence and direct
-consumer, a selected exact-replay Link-base replacement with an off-family
-root reveal, its constructive schedule witness, a bounded reveal-free
-restored-fork replacement with positive-reachability, lifecycle and predicate
-companions,
-zero-salt Extract on uniform
-32-byte roots with a direct consumer and repeated-read witness, and
-selected-period statement-signature origin.
+CryptoVerif 2.13 proved all 32 source games in 51 positive configurations. The
+91 query instances comprise 77 cryptographic and 14 structural results. The
+authentication runs prove four origin correspondences separately through ML-DSA
+and Ed25519, including with the post-quantum library for ML-DSA. The mixed-mode
+runs prove five correspondences in each configuration for Session and Envelope
+inputs competing for one take. The remaining runs cover the selected
+post-quantum and classical secrecy routes, the modular post-quantum KDF, its
+repeated-query aggregate interface and a bounded exact-KDF first-record bridge,
+first-record and reply confirmation, accepted DH4 forward secrecy, either-input
+rekey secrecy, a bounded chain, rekey-tag origin, the in-band rekey input on its
+ML-KEM route and on its X25519 route at both endpoints of an exchange family,
+the secrecy of a root's chain seeds, initial carried secret, admission key and
+channel instance identifier beside one another, the origin of the two in-band
+messages through each signature component, later Session records, selected
+restored-Link and salt-trial privacy experiments, a fixed-point repeated-query
+KDF equivalence and direct consumer, a selected exact-replay Link-base
+replacement with an off-family root reveal, its constructive schedule witness, a
+bounded reveal-free restored-fork replacement with positive-reachability,
+lifecycle and predicate companions, zero-salt Extract on uniform 32-byte roots
+with a direct consumer and repeated-read witness, and selected-period
+statement-signature origin.
 
-The 12 structural instances follow from the oracle structure of their games.
-Three are the `TakenSlot` correspondence of the three mixed-mode
-configurations: each one-time-prekey slot has one
-unreplicated take, and the bound contains only the slot-identifier
-collision term. The fourth is the accepted-DH4 ordering correspondence,
-which records the acceptance-before-compromise order that the oracle
-imposes and has no probability term. Two more are the default- and
-post-quantum-library schedule witnesses for the exact-replay Link game;
-they establish reachability of both receiver takes and the off-family
-derivation and carry no primitive advantage. Two further instances
-check a repeated read of a 32-byte-root Extract handle in both libraries. The
-remaining four instances are the restored-fork lifecycle and predicate
-witnesses in the default and post-quantum libraries. The positive-reachability
-game charges its KEM and KDF interfaces and is counted as cryptographic.
+The 14 structural instances follow from the oracle structure of their games.
+Three are the `TakenSlot` correspondence of the three mixed-mode configurations:
+each one-time-prekey slot has one unreplicated take, and the bound contains only
+the slot-identifier collision term. The fourth is the accepted-DH4 ordering
+correspondence, which records the acceptance-before-compromise order that the
+oracle imposes and has no probability term. Two more are the default- and
+post-quantum-library schedule witnesses for the exact-replay Link game; they
+establish reachability of both receiver takes and the off-family derivation and
+carry no primitive advantage. Two further instances check a repeated read of a
+32-byte-root Extract handle in both libraries. Four instances are the
+restored-fork lifecycle and predicate witnesses in the default and post-quantum
+libraries. The last two are the agreement queries of the two in-band rekey input
+games: the two endpoints of an exchange family derive one input, with no
+probability term, from the correctness of ML-KEM in each game and the group's
+exponent law. The positive-reachability game charges its KEM and KDF interfaces
+and is counted as cryptographic.
 
-The checker ran 134 distinct negative controls. Its main path runs 112, of
-which 109 edit a model or a query. Each must lose the result named for its
-positive source.
-The three static controls weaken the chaining bound's coefficient, insert
-a multiplier outside its bound markers, or undercount outer evaluations
-in the 32-byte-root Extract bound. Each complete-clause pin rejects its
-mutant. The bounded restored-fork helper adds 22 exact-once semantic controls,
-pins every positive result and reduction-time line and checks the expanded
-lifecycle order, four core derivations and three decapsulations. The checker
-rejects duplicate names, uses the same library as the positive source for each
-mutant, and requires 46 positive configurations and 134 controls.
+The checker ran 159 distinct negative controls. Its main path runs 137, of which
+134 edit a model or a query. Each must lose the result named for its positive
+source. The three static controls weaken the chaining bound's coefficient,
+insert a multiplier outside its bound markers, or undercount outer evaluations
+in the 32-byte-root Extract bound. Each complete-clause pin rejects its mutant.
+The bounded restored-fork helper adds 22 exact-once semantic controls, pins
+every positive result and reduction-time line and checks the expanded lifecycle
+order, four core derivations and three decapsulations. The checker rejects
+duplicate names, uses the same library as the positive source for each mutant,
+and requires 51 positive configurations and 159 controls.
 
-A model mutation is accepted only when its edit changes the model, every
-edit expression changes the model on its own, and CryptoVerif's run ends in a
-"Could not prove" line that includes the mutation's named query. That text
-must occur in exactly one "Proved" line of the base run, so it names one
-query. The two random-oracle deletions name an equivalence, and
-`auth-injective-before-take` names the query its own edit creates, so for
-those three it must occur in none. The two random-oracle deletions instead
+A model mutation is accepted only when its edit changes the model, every edit
+expression changes the model on its own, and CryptoVerif's run ends in a "Could
+not prove" line that includes the mutation's named query. That text must occur
+in exactly one "Proved" line of the base run, so it names one query. Three
+random-oracle deletions come before a Gap-DH step that needs the oracle step:
+`classical-no-rom`, `accepted-fs-no-rom` and `inband-dh-no-rom`. They name that
+equivalence, and `auth-injective-before-take` names the query its own edit
+creates, so for those four it must occur in none. Those three deletions instead
 end in a failed cryptographic transformation, and the last transformation
-attempted must be the GDH step. Any other outcome fails the checker.
+attempted must be the GDH step. The fourth random-oracle deletion,
+`inband-kem-no-rom`, has no step after it and ends as every other mutation does.
+Any other outcome fails the checker.
 
 These results were produced against the source set identified by the manifest
 digest below. A commit cannot contain its own hash, so the digest, not a
@@ -69,9 +75,12 @@ commit id, is what ties these results to the sources.
 
 ## Tool and libraries
 
-The games were checked with CryptoVerif 2.13, built on macOS arm64 from
-the official 2.13 source archive, whose SHA-512 is, in
-two halves:
+The games were checked with a prebuilt executable of CryptoVerif 2.13; this run
+did not build it. Three things were checked of it. Its `-help` output reports
+version 2.13. The two libraries used with it have the digests below. Every file
+under `src/` of the official 2.13 source archive is byte-identical in the source
+tree examined. That comparison does not show which sources the executable was
+compiled from. The SHA-512 of the archive is, in two halves:
 
 ```text
 f05b70ff9ab72daf6d58fd598b89fcbf8415cf1adfd0c93be8f98c18364d7da1
@@ -81,7 +90,7 @@ c968be0a42cba7e0b17081f0bf73dd0b1c291ebc6df4306e93008a4a57e5ac61
 The CryptoVerif 2.13 executable used for the run has SHA-256 digest:
 
 ```text
-d43a1cf8eb9fa281af9def84bdb5a688f8085066752b61f1d133af3cb71e35f8
+a0a9bf97c570808687027d6226b1ed17908d9042fa578f1d3d34dd7a1ab36971
 ```
 
 This identifies the exact executable artifact used for the recorded run;
@@ -377,6 +386,76 @@ RESULT Proved secrecy of next_rekey_secret up to probability 2 * NRekeys * AdvEx
 RESULT Proved bit secrecy of challenge_bit up to probability 2 * NRekeys * AdvExpandEpoch(time_5, 2) + 2 * AdvRootInner(time_4, NRekeys) + 2 * AdvRootOuter(time_3, NRekeys) + 2 * NRekeys * AdvCombinedMAC(time_2, 2) + 6 * PExposedCollision + 2 * AdvHiddenMAC(time_1, 2 * NRekeys) + 2 * NRekeys * AdvRecordCPA(time_6, 1)
 ```
 
+### In-band rekey input on the ML-KEM route
+
+The game has one offer slot, whose ML-KEM key every answer slot encapsulates to,
+and one completion. The first line is the agreement of the two endpoints of an
+exchange family. It has no probability term, because the library's KEM is
+perfectly correct. For the same reason, and because the transcript hash is an
+injective constructor, the two bounds have no term for the note's decapsulation
+failure or transcript collision. The IND-CCA advantage is for `NAnswers`
+challenge encapsulations under one key. The term in the size of the ML-KEM
+secret has two parts. `2 * NInbandKDFQueries * NAnswers` is for a random-oracle
+query of the adversary that carries a hidden secret. `2 * NAnswers^2` is for two
+honest evaluations that carry one hidden secret, and stands when the adversary
+makes no query.
+
+```text
+RESULT Proved event(InputsDiffer) ==> false
+RESULT Proved secrecy of initiator_input up to probability (2 * NAnswers^2 + 2 * NInbandKDFQueries * NAnswers) / |kem_secret_t| + (4 * NAnswers + 8 * NAnswers^2) * PKEMCiphertextCollision + 2 * AdvKEMCCA(time_1, 1, NAnswers, 1)
+RESULT Proved secrecy of answer_input up to probability (2 * NAnswers^2 + 2 * NInbandKDFQueries * NAnswers) / |kem_secret_t| + (4 * NAnswers + 8 * NAnswers^2) * PKEMCiphertextCollision + 2 * AdvKEMCCA(time_1, 1, NAnswers, 1)
+```
+
+### In-band rekey input on the X25519 route
+
+The game has one offer slot, whose X25519 value every answer slot uses, and one
+completion. The Gap-DH advantage is that of `assumptions/prime-order-gdh.ocvl`,
+for a group of prime order with curve inputs only. Its coefficient is `2 *
+NAnswers`: the interface charges the product of the two key populations, one
+offer slot and `NAnswers` answer slots, and a secrecy bound doubles it. Each
+charge is at two decision queries for each random-oracle query. ML-KEM is a set
+of public functions with a perfect-correctness equation, and the transcript hash
+is an injective constructor: the agreement line has no probability term, and the
+two bounds have no term for a decapsulation failure or a transcript collision.
+
+```text
+RESULT Proved event(InputsDiffer) ==> false
+RESULT Proved secrecy of initiator_input up to probability (2 + 2 * NAnswers) * XDHRerandomizationDistance + 2 * NAnswers * AdvGDH(time_1, 2 * NInbandKDFQueries) + (6 * NAnswers^2 + 2 * NAnswers) * XDHPublicCollision1 + (2 * NAnswers^2 + 4 * NAnswers + 2 * NAnswers * NInbandKDFQueries) * XDHPublicCollision2
+RESULT Proved secrecy of answer_input up to probability (2 + 2 * NAnswers) * XDHRerandomizationDistance + 2 * NAnswers * AdvGDH(time_1, 2 * NInbandKDFQueries) + (6 * NAnswers^2 + 2 * NAnswers) * XDHPublicCollision1 + (2 * NAnswers^2 + 4 * NAnswers + 2 * NAnswers * NInbandKDFQueries) * XDHPublicCollision2
+```
+
+### Admission key and channel instance identifier
+
+Each query gives the adversary the other four values. The admission key and the
+identifier are those of the roots for which the adversary did not ask for them,
+and only those roots have confirmation values; a root for which it receives both
+has no further oracle. That loses no case. The queries on the seeds and on the
+carried secret give out a withheld root's admission key and identifier as public
+variables, so such a root gives the adversary everything a root with both handed
+out would, and the confirmation values beside.
+
+```text
+RESULT Proved secrecy of withheld_instance_id with public variables i2r_seed, r2i_seed, carried_secret, withheld_admit_key up to probability 2 * NChannelRoots * AdvExpandRoot(time_3, NConfirmations + 5) + 2 * AdvRootInner(time_2, NChannelRoots) + 2 * AdvRootOuter(time_1, NChannelRoots)
+RESULT Proved secrecy of withheld_admit_key with public variables i2r_seed, r2i_seed, carried_secret, withheld_instance_id up to probability 2 * NChannelRoots * AdvExpandRoot(time_3, NConfirmations + 5) + 2 * AdvRootInner(time_2, NChannelRoots) + 2 * AdvRootOuter(time_1, NChannelRoots)
+RESULT Proved secrecy of carried_secret with public variables i2r_seed, r2i_seed, withheld_admit_key, withheld_instance_id up to probability 2 * NChannelRoots * AdvExpandRoot(time_3, NConfirmations + 5) + 2 * AdvRootInner(time_2, NChannelRoots) + 2 * AdvRootOuter(time_1, NChannelRoots)
+RESULT Proved secrecy of r2i_seed with public variables i2r_seed, carried_secret, withheld_admit_key, withheld_instance_id up to probability 2 * NChannelRoots * AdvExpandRoot(time_3, NConfirmations + 5) + 2 * AdvRootInner(time_2, NChannelRoots) + 2 * AdvRootOuter(time_1, NChannelRoots)
+RESULT Proved secrecy of i2r_seed with public variables r2i_seed, carried_secret, withheld_admit_key, withheld_instance_id up to probability 2 * NChannelRoots * AdvExpandRoot(time_3, NConfirmations + 5) + 2 * AdvRootInner(time_2, NChannelRoots) + 2 * AdvRootOuter(time_1, NChannelRoots)
+```
+
+### In-band message origin through ML-DSA
+
+```text
+RESULT Proved forall a, o: core_t, c: instance_t, b: binding_t, p: identity_public_t; event(AnswerAccepted(p, b, c, o, a)) ==> event(AnswerSigned(p, b, c, o, a)) up to probability 3 * AdvSHA512Collision + NIdentities * AdvMLDSA(time_1, NOtherSignatures + NAnswerSignatures + NOfferSignatures)
+RESULT Proved forall o: core_t, c: instance_t, b: binding_t, p: identity_public_t; event(OfferAccepted(p, b, c, o)) ==> event(OfferSigned(p, b, c, o)) up to probability 3 * AdvSHA512Collision + NIdentities * AdvMLDSA(time_1, NOtherSignatures + NAnswerSignatures + NOfferSignatures)
+```
+
+### In-band message origin through Ed25519
+
+```text
+RESULT Proved forall a, o: core_t, c: instance_t, b: binding_t, p: identity_public_t; event(AnswerAccepted(p, b, c, o, a)) ==> event(AnswerSigned(p, b, c, o, a)) up to probability 3 * AdvSHA512Collision + NIdentities * AdvEd25519(time_1, NOtherSignatures + NAnswerSignatures + NOfferSignatures)
+RESULT Proved forall o: core_t, c: instance_t, b: binding_t, p: identity_public_t; event(OfferAccepted(p, b, c, o)) ==> event(OfferSigned(p, b, c, o)) up to probability 3 * AdvSHA512Collision + NIdentities * AdvEd25519(time_1, NOtherSignatures + NAnswerSignatures + NOfferSignatures)
+```
+
 ### Selected-period forward-secure statement signature
 
 ```text
@@ -392,7 +471,7 @@ the state backend are outside this result.
 The checker's last line was:
 
 ```text
-CryptoVerif 2.13 proved all models and selected PQ configurations with pq.ocvl; 134 negative controls failed.
+CryptoVerif 2.13 proved all models and selected PQ configurations with pq.ocvl; 159 negative controls failed.
 ```
 
 ## Manifest
@@ -400,10 +479,10 @@ CryptoVerif 2.13 proved all models and selected PQ configurations with pq.ocvl; 
 The checked source set is pinned by `SHA256SUMS`, which lists both checkers,
 every game, every assumption interface and every pinned fork result. It lists
 neither README.md nor this file, which holds the manifest's digest. The
-SHA-256 of that 42-entry manifest is:
+SHA-256 of that 46-entry manifest is:
 
 ```text
-739527b29f66efc16e33da0959ac9ec111345027d771522cd36fb30d50a0becc
+c167707c131988dcddc4cb7c579ab54bcc657a9167f4c119105d1074b8e8b8f9
 ```
 
 The checker verified this manifest at the start of the recorded run.

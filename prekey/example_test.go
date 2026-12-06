@@ -194,6 +194,43 @@ func (b *memoryBackend) restoreFloor() prekey.RestoreState {
 	return prekey.RestoreState{TimestampFloor: b.floor, Context: b.signingContext, PartyID: b.partyID}
 }
 
+// restoreState returns the whole RestoreState of a restarted process, read
+// from what this backend committed and from nothing the process that
+// published kept: the floor, the context and the party (restoreFloor), the
+// published epoch, which is current, and the other epoch it serves, which
+// is the grace epoch, each rebuilt from its stored private epoch. A durable
+// backend first reconciles every operation that was interrupted, as a
+// Publish whose reply was lost, so that what it reads here is settled; this
+// one in memory has none. RestoreManager adopts the two signed prekeys;
+// when it refuses them, the caller zeroes them.
+func (b *memoryBackend) restoreState(identity *ake.Identity) (prekey.RestoreState, error) {
+	state := b.restoreFloor()
+	b.mu.Lock()
+	current := b.published.ID
+	var previous ake.SignedPreKeyID
+	for id := range b.served {
+		if id != current {
+			previous = id
+		}
+	}
+	b.mu.Unlock()
+	state.PublishedID = current
+	if current == (ake.SignedPreKeyID{}) {
+		return state, nil
+	}
+	var err error
+	if state.Current, err = b.restoreSignedPreKey(identity, current); err != nil {
+		return prekey.RestoreState{}, err
+	}
+	if previous != (ake.SignedPreKeyID{}) {
+		if state.Previous, err = b.restoreSignedPreKey(identity, previous); err != nil {
+			state.Current.Zero()
+			return prekey.RestoreState{}, err
+		}
+	}
+	return state, nil
+}
+
 // publishedEpoch returns what a directory serving this backend hands out at
 // this moment: a copy of the published epoch, made under the lock, that
 // shares no memory with the backend. See memoryBackend for why a reader
@@ -566,6 +603,112 @@ func (b *memoryBackend) takeOneTimePreKey(identity *ake.Identity, epochID ake.Si
 	return pair, nil
 }
 
+// exampleAttempts is how many times the example's helpers make a call that
+// may be made again before they stop and report.
+const exampleAttempts = 3
+
+// finishRotation stages and publishes a prepared rotation under the rules
+// "After an error" in the package documentation states:
+//
+//   - a failed Stage permits Stage again or Abort;
+//   - a Publish that fails with ErrNotPublished, with no other Publish
+//     failure before it, permits Publish again or Abort;
+//   - a Publish that called the backend and failed in another way permits
+//     only Publish again, and Abort is refused, since the epoch may already
+//     be public;
+//   - a Publish or an Abort that returned the error of a context already
+//     done, without calling the backend, changed nothing: what was
+//     permitted before it still is.
+//
+// The error of a context done before the call and that of a backend that
+// reported the context look the same, so the helper takes every failed
+// Publish but ErrNotPublished as one that may have made the epoch public,
+// and does not try Abort after it.
+//
+// It makes each call a few times, with the context it was given, so a
+// context that has ended fails each Stage and Publish, and the Abort after
+// a Stage that reached the backend; an Abort after none did makes no
+// backend call and succeeds. Where Stage still fails, or
+// every Publish failure was a definite ErrNotPublished, it aborts, and it
+// returns the failure with the error of the Abort, if any; an Abort that
+// failed in the backend leaves the rotation pending, and only Abort again,
+// until it succeeds, may settle it. Where a Publish failed in another way
+// it returns that failure with the rotation still pending:
+// Manager.PendingRotation returns it, and another Publish of it, as soon as
+// the backend can answer, settles it.
+func finishRotation(ctx context.Context, rotation *prekey.Rotation) error {
+	var err error
+	for range exampleAttempts {
+		if err = rotation.Stage(ctx); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return errors.Join(err, rotation.Abort(ctx))
+	}
+	ambiguous := false
+	for range exampleAttempts {
+		err = rotation.Publish(ctx)
+		switch {
+		case err == nil:
+			return nil
+		case !ambiguous && errors.Is(err, prekey.ErrNotPublished):
+			// Nothing became public: Publish again, or Abort.
+		default:
+			// The epoch may be public: only Publish again.
+			ambiguous = true
+		}
+	}
+	if ambiguous {
+		return err
+	}
+	return errors.Join(err, rotation.Abort(ctx))
+}
+
+// finishReplenishment commits a prepared replenishment. A failed Commit
+// permits Commit again, which the BatchID makes safe where an earlier one
+// committed, or Abort, which is local and allowed after every failed
+// Commit: it does not undo a batch that committed, whose records stay
+// public.
+func finishReplenishment(ctx context.Context, replenishment *prekey.Replenishment) error {
+	var err error
+	for range exampleAttempts {
+		if err = replenishment.Commit(ctx); err == nil {
+			return nil
+		}
+	}
+	return errors.Join(err, replenishment.Abort())
+}
+
+// closeManager closes m. Where Close is refused with ErrRotationPending,
+// for a Rotation that finishRotation returned with still pending, it
+// settles that Rotation and closes again: with Publish, which is valid
+// after every failed Publish, or, where Publish returns ErrInvalidState,
+// as before a Stage has succeeded or once an Abort has called the backend,
+// with Abort. It tries a few times, and returns what still fails, joined
+// with the errors of the calls that did not settle the Rotation. A nil
+// PendingRotation means a PrepareRotation is still running, which this
+// example never leaves.
+func closeManager(ctx context.Context, m *prekey.Manager) error {
+	err := m.Close()
+	for attempt := 0; attempt < exampleAttempts && errors.Is(err, prekey.ErrRotationPending); attempt++ {
+		rotation := m.PendingRotation()
+		if rotation == nil {
+			return err
+		}
+		settle := rotation.Publish(ctx)
+		if errors.Is(settle, prekey.ErrInvalidState) {
+			settle = rotation.Abort(ctx)
+		}
+		if settle != nil {
+			err = errors.Join(err, settle)
+			continue
+		}
+		err = m.Close()
+	}
+	return err
+}
+
 func ExampleManager() {
 	ctx := context.Background()
 	identity, err := ake.NewIdentity()
@@ -579,7 +722,23 @@ func ExampleManager() {
 	if err != nil {
 		panic(err)
 	}
+	// The Manager holds its own copies of the signed prekeys until Close.
+	// The deferred closeManager reaches the Manager held when it runs, the
+	// restored one included, so a path that stops early closes it too, and
+	// settles first a rotation that a helper left pending; a Close repeated
+	// after one that succeeded returns nil. What it cannot close it prints,
+	// which no run of this example does.
+	defer func() {
+		if err := closeManager(ctx, manager); err != nil {
+			fmt.Println("manager not closed:", err)
+		}
+	}()
 
+	// Each operation goes to its helper, which makes the calls the rules
+	// permit after an error and returns an error where they did not settle
+	// the operation, as with a rotation that only another Publish may
+	// settle. The example stops on an error a helper returns: none occurs
+	// here.
 	params := ake.SignParams{
 		Context: "rotation-example-v1", PartyID: "bob",
 		Timestamp: time.Now().UTC().Truncate(time.Second),
@@ -589,10 +748,7 @@ func ExampleManager() {
 		panic(err)
 	}
 	firstPublic := first.Public()
-	if err := first.Stage(ctx); err != nil {
-		panic(err)
-	}
-	if err := first.Publish(ctx); err != nil {
+	if err := finishRotation(ctx, first); err != nil {
 		panic(err)
 	}
 	fmt.Println("first published:", manager.CurrentID() == firstPublic.ID)
@@ -600,7 +756,7 @@ func ExampleManager() {
 	if err != nil {
 		panic(err)
 	}
-	if err := more.Commit(ctx); err != nil {
+	if err := finishReplenishment(ctx, more); err != nil {
 		panic(err)
 	}
 	fmt.Println("inventory replenished:", len(more.Public()) == 2 && more.EpochID() == firstPublic.ID)
@@ -611,42 +767,36 @@ func ExampleManager() {
 		panic(err)
 	}
 	secondPublic := second.Public()
-	if err := second.Stage(ctx); err != nil {
-		panic(err)
-	}
-	if err := second.Publish(ctx); err != nil {
+	if err := finishRotation(ctx, second); err != nil {
 		panic(err)
 	}
 	fmt.Println("grace retained:", manager.PreviousID() == firstPublic.ID)
 	if err := manager.Close(); err != nil {
 		panic(err)
 	}
-	restoredCurrent, err := backend.restoreSignedPreKey(identity, secondPublic.ID)
+
+	// A restart. Everything the new Manager starts from is read from the
+	// backend, which committed it: the floor, the context and the party,
+	// the published epoch and the grace epoch. No variable of the process
+	// that published is used for it.
+	state, err := backend.restoreState(identity)
 	if err != nil {
 		panic(err)
 	}
-	restoredPrevious, err := backend.restoreSignedPreKey(identity, firstPublic.ID)
-	if err != nil {
-		restoredCurrent.Zero()
-		panic(err)
-	}
-	// The floor, the context and the party are what the backend recorded
-	// when it published, which is what a restarted process has; no variable
-	// of the process that published is left then.
-	state := backend.restoreFloor()
-	state.Current, state.Previous, state.PublishedID = restoredCurrent, restoredPrevious, secondPublic.ID
 	manager, err = prekey.RestoreManager(identity, backend, state)
 	if err != nil {
-		restoredCurrent.Zero()
-		restoredPrevious.Zero()
+		state.Current.Zero()
+		state.Previous.Zero()
 		panic(err)
 	}
 	fmt.Println("restored grace:", manager.CurrentID() == secondPublic.ID && manager.PreviousID() == firstPublic.ID)
 
 	// The store serving Accept restores a private one-time prekey the same
-	// way, from the epoch it was staged in.
-	wantOTK := secondPublic.OneTimePreKeys[0].ID
-	restoredOTK, err := backend.restoreOneTimePreKey(identity, secondPublic.ID, wantOTK)
+	// way, from the epoch it was staged in, and refuses one whose tombstone
+	// it holds, whatever its stored epochs hold (entry). The id is one the
+	// directory serves, as an incoming message would name it.
+	wantOTK := backend.publishedEpoch().OneTimePreKeys[0].ID
+	restoredOTK, err := backend.restoreOneTimePreKey(identity, manager.CurrentID(), wantOTK)
 	if err != nil {
 		panic(err)
 	}

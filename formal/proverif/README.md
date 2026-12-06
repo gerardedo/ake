@@ -1,6 +1,6 @@
 # Symbolic models
 
-This directory contains 28
+This directory contains 29
 [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) models of
 `ake-pq-v1`. They check the claims in [SPEC.md](../../SPEC.md) that are listed
 below against an active Dolev–Yao network attacker that controls the public
@@ -22,10 +22,11 @@ independent security assessment.
 
 ## Running
 
-ProVerif 2.05 is required. All 336 outcomes matched in the recorded replay.
-To reproduce them in both modes, run the replay driver from the repository
-root. Set `PROVERIF` if the executable is outside your PATH. The recorded
-replay accepts the three 2.05 executable SHA-256 values in `RESULTS.md`.
+ProVerif 2.05 is required. All 408 outcomes matched in the recorded replay,
+which `RESULTS.md` describes: it is made of more than one run. To reproduce them
+in both modes, run the replay driver from the repository root. Set `PROVERIF` if
+the executable is outside your PATH. The recorded replay accepts the three 2.05
+executable SHA-256 values in `RESULTS.md`.
 
 ```sh
 python3 -I formal/proverif/replay.py
@@ -51,16 +52,20 @@ against the digest recorded in [RESULTS.md](RESULTS.md).
 python3 -I formal/proverif/replay.py --check-plan > plan.tsv
 ```
 
-`check.sh` performs the static drift checks (the manifest, the pinned
-`ake.pvl`, the Link and Envelope blocks) and then runs every model whole
-with default settings. That is not how `RESULTS.md` was produced; it is not
-expected to finish for `auth.pv`, `envelopecross.pv` or `unconfirmed.pv`.
-`replay.py` is the reproduction of record. To run `check.sh`, or to inspect
-a model directly, use the following commands.
+`check.sh` performs the static drift checks (the manifest, the pinned `ake.pvl`,
+the Link and Envelope blocks) and then runs every model whole with default
+settings. That is not how `RESULTS.md` was produced; it is not expected to
+finish for `auth.pv`, `envelopecross.pv` or `unconfirmed.pv`. `replay.py` is the
+reproduction of record. `FORMAL_SKIP` names models that a run of `check.sh`
+leaves out and reports as skipped, after the static checks, which cover every
+model; with those three named, the run finishes. To run `check.sh`, or to
+inspect a model directly, use the following commands.
 
 ```sh
 formal/proverif/check.sh                # default untyped mode
 FORMAL_TYPED=1 formal/proverif/check.sh # typed mode
+# without the three models that do not finish whole:
+FORMAL_SKIP="auth.pv envelopecross.pv unconfirmed.pv" formal/proverif/check.sh
 # one model with traces:
 proverif -lib formal/proverif/ake formal/proverif/auth.pv
 ```
@@ -100,20 +105,20 @@ CI verifies the source manifest and the replay plan against the digests in
 
 ## What is checked
 
-Twenty-eight models contain 88 security queries and 80 reachability guards. Of
-the security queries, 72 hold and sixteen deliberately find
-attacks at documented trust boundaries. Fifty-eight of the holds are named
-structural, bounded or specialization checks (auth queries 6 and 8, insider
-query 2, which is the trust-wiring assertion of auth query 6 for a responder
-with two trusted peers, rollback query 2, which is the agreement of auth
-query 4 for the receiver role that the rollback model mirrors, the five
-record direction/epoch/erasure queries, the two record rekey-input queries,
-the two bounded dual-role queries, the record confirmation-separation query,
-the six rekey confirmation-exchange queries, the ten bounded rekey-procedure
-queries, the two bounded unconfirmed export queries, the nineteen Link
-queries, the two queries that keep an Envelope's handshake and a session's
-apart, and the five bounded statement-signature correspondence queries),
-leaving fourteen independent positive security results.
+Twenty-nine models contain 108 security queries and 96 reachability guards. Of
+the security queries, 85 hold and twenty-three deliberately find attacks at
+documented trust boundaries. Seventy-one of the holds are named structural,
+bounded or specialization checks (auth queries 6 and 8, insider query 2, which
+is the trust-wiring assertion of auth query 6 for a responder with two trusted
+peers, rollback query 2, which is the agreement of auth query 4 for the receiver
+role that the rollback model mirrors, the five record direction/epoch/erasure
+queries, the two record rekey-input queries, the two bounded dual-role queries,
+the record confirmation-separation query, the six rekey confirmation-exchange
+queries, the ten bounded rekey-procedure queries, the thirteen in-band rekey
+queries, the two bounded unconfirmed export queries, the nineteen Link queries,
+the two queries that keep an Envelope's handshake and a session's apart, and the
+five bounded statement-signature correspondence queries), leaving fourteen
+independent positive security results.
 "Independent" has a narrow meaning here: the query is stated for the
 protocol's own roles in unbounded sessions, and it is not a structural
 assertion about how a model is wired, a bounded check, or a specialization
@@ -186,6 +191,20 @@ produce the same result vector.
 | | 12 | Control: with both rekey inputs disclosed the initiator activates an attempt the responder never committed to | attack |
 | | 13–17 | The initiator activates; the responder commits; the responder releases one commitment for another; the responder activates; and a complete run in which the initiator aborts an attempt, the responder is released from it by the next one, and that one activates on both sides | reachable |
 | | 18–23 | Initiator activation, a released responder commitment and responder activation are reachable in both single-disclosure scenarios | reachable |
+| `inband.pv` | 1–2 | Structural ideal-model check of the in-band rekey of SPEC section 11, with a Channel's root taken as a fresh value that its two endpoints hold: a record of the next epoch, sealed by either endpoint, and a value sealed under the next carried rekey secret stay secret from a party that holds nothing of the Channel, although it holds both identity keys and receives the X25519 scalar and the ML-KEM decapsulation key of every offer and the X25519 scalar and the encapsulation randomness of every answer | holds |
+| | 3–4 | Same setting: that party makes no offer and no answer that passes the admission tag, so an endpoint reaches its signature check only for a frame its peer made | holds |
+| | 5–6 | Structural ideal-model check with two Channels of one pair of identities and one binding, against a party that holds the active state of both (the chain keys, the carried rekey secret and the admission key), holds neither identity key, has no use of a signer and controls the network: after an in-band rekey that completes, a record of the next epoch and a value sealed under its carried rekey secret stay secret | holds |
+| | 7–8 | Same setting: an offer the responder accepts was signed by an offer call of the initiator for the same binding, channel instance identifier and core, and an answer the initiator accepts by an answer call of the responder for the same binding, identifier, offer core and answer core; the holder therefore has neither endpoint accept a message of its own making, or one of the other Channel | holds |
+| | 9 | Same setting: the initiator activates only a transition the responder committed to, with the same root and attempt value | holds |
+| | 10 | Structural ideal-model check of a pending value, for one in-band exchange that the two endpoints ran without the attacker and follow: with the active state of epoch 0 and the whole candidate of epoch 1 disclosed, its root and its carried rekey secret, a record of epoch 2 stays secret after a further in-band rekey | holds |
+| | 11 | Same, with the candidate's epoch root alone and with the secrets of every offer and answer of the further rekey disclosed: a record of epoch 2 stays secret, because the root does not give the candidate's carried rekey secret | holds |
+| | 12–13 | Structural ideal-model check of a Channel that replaces one, given that replacement, with its root taken as a fresh value and no handshake: a record of its first epoch and a record of the epoch after an in-band rekey of its own stay secret from a party that holds the replaced Channel's active state and the secrets of its every exchange and has the use of both endpoints' in-band signers | holds |
+| | 14 | Control: the holder of queries 5 to 9 reads a record of the epoch whose state it holds | attack |
+| | 15 | Control: that holder computes admission tags, so a frame of its own making passes the tag and the epoch check and reaches the responder's signature check, where query 7 says it stops | attack |
+| | 16–17 | Control, the signer residual: a holder of the active state that also has the use of the initiator's in-band signer makes an offer the responder accepts and reads a record of the next epoch | attack |
+| | 18–19 | The disclosed candidate's own epoch is read, with the whole candidate and with its root alone | attack |
+| | 20 | Control: the whole candidate and the secrets of the further exchange together give the epoch after it | attack |
+| | 21–36 | In each instance whose secrecy queries hold, the record that carries the secret opens at its receiver, and at both endpoints for a record of a next epoch; the premises of queries 3, 4, 7, 8 and 9 are reachable | reachable |
 | `rollback.pv` | 1 | Restoring pre-consumption state after an opening cannot make the same OTK open twice | attack |
 | | 2 | Named specialization of `auth.pv` query 4, the same agreement stated for the receiver role this model mirrors: the second opening after rollback is a replay of a real initiator session, not an impersonation | holds |
 | `statement.pv` | 1 | Bounded ideal-model check: an accepted statement-key certificate body has the modeled identity-certificate origin | holds |
@@ -307,6 +326,27 @@ the exclusions below apply.
   activates, and the delayed confirmation then moves the responder off the
   attempt the initiator activated. Query 3 proves the same model free of
   that trace once the comparison is in place.
+- `inband.pv` query 14 shows that the disclosure of queries 5 to 9 is real: the
+  party reads the epoch whose chain keys it was given. Query 15 shows what the
+  admission tag does not do. A holder of the admission key passes it, and what
+  stops that holder is the signature (queries 7 and 8). The limits an endpoint
+  keeps on failed verifications and on new answers (SPEC section 11) are for
+  that case and are not in the model.
+- `inband.pv` queries 16 and 17 are the signer residual of SPEC section 17. A
+  party that holds a Channel's active state and can have the initiator's in-band
+  signer sign an offer of its choice knows that offer's secrets and the carried
+  rekey secret, has the responder answer and commit, and reads the next epoch;
+  no offer call of the initiator signed that offer. The use of the signer is
+  enough, without its key, and no in-band rekey heals the Channel against that
+  party.
+- `inband.pv` queries 18 to 20 bound what queries 10 and 11 say. A disclosed
+  candidate exposes its own epoch, whether the whole candidate or its root alone
+  is disclosed. Once a whole candidate is disclosed and followed, the carried
+  rekey secret the Channel goes on with is the disclosed one, and the further
+  rekey rests on its rekey input alone: with the secrets of that exchange
+  disclosed as well, the epoch after it is read (query 20). With the root alone,
+  the carried rekey secret that stays hidden still protects that epoch (query
+  11).
 - `rollback.pv` breaks only the monotonic-consumption assumption. A private
   restore channel orders the trace: the original receiver opens the message,
   pre-consumption state is restored, then the restored receiver opens the
@@ -454,6 +494,105 @@ attack when durable one-time state is restored.
   activate under the earlier number. The ten holds are bounded structural
   checks in the same ideal model as `rekeyconfirm.pv`, not independent
   computational results.
+- `inband.pv` models the in-band rekey of SPEC section 11 for a Channel taken as
+  a fresh epoch-0 root that one initiator and one responder hold. How the two
+  came to hold it, and that the identity keys they verify against are the ones
+  its founding handshake authenticated, is assumed, as the Link models assume a
+  handshake. The chain keys, the carried rekey secret, the admission key and the
+  channel instance identifier are functions of the root, and the identifier is
+  public. A signature is the composite signature of `ake.pvl` over a label, the
+  binding, the instance identifier and the offer core, or over a label, the
+  binding, the identifier, the offer core and the answer core; the one symbolic
+  label of each stands for its composite label and its message label. An offer
+  core and an answer core are tuples of one shape in untyped mode, as the two
+  have one layout in bytes, so that what tells them apart is the label under an
+  admission tag and, under a signature, the label and the number of fields. The
+  number of fields alone keeps the two signed inputs apart, so the model does
+  not test the separation that the two signature labels give: with one label for
+  both, every result stays as it is. It does test the two tag labels, whose
+  inputs have one shape: with one label for both, queries 3 and 4 fail. The
+  rekey input is an ideal function of the transcript hash and the two shared
+  secrets, and the transcript hash covers the binding, the instance identifier,
+  the epoch, the attempt value and both cores. From the rekey input on the model
+  is that of `record.pv` and `rekeyconfirm.pv`: the next root and the next
+  carried rekey secret from the two inputs, the confirmation and the reply, and
+  one record of the next epoch in each direction. An endpoint runs any number of
+  offers and answers toward one next epoch, and every frame, confirmation and
+  record travels on the public channel. The attacker chooses the attempt value
+  of every offer of these roles; the one exchange that is not theirs, the honest
+  first exchange of queries 10, 11 and 18 to 20, has a constant one. An
+  initiator takes any number of answers to an offer, in handlers that run side
+  by side: an answer that fails a check leaves the offer outstanding, as in the
+  implementation, and the model also lets one offer complete on more than one
+  answer, which only adds behavior. An offer's secrets are named by their
+  session and an answer's by the offer core it answers as well, which is the
+  tool's naming of fresh values and adds no assumption: with an answer's secrets
+  named by the session alone the solver cannot rebuild the trace of query 16.
+- The seven instances of `inband.pv` keep apart the four cases that SPEC section
+  17 names. Active state: queries 5 to 9, 14 and 15 give the attacker the chain
+  keys, the carried rekey secret and the admission key of two Channels that
+  share their identities and their binding, so that the instance identifier is
+  what separates the two. Use of the signer: queries 16 and 17 add an oracle
+  that signs an offer input or an answer input of the attacker's choice with the
+  initiator's identity and signs nothing else; queries 12 and 13 give that
+  oracle for both identities, and queries 1 to 4 give both identity keys
+  outright to a party without the Channel's state. The oracle signs an answer
+  input whose two cores are chosen independently, where the signer of package
+  `ake` refuses an answer core that names another epoch or attempt than its
+  offer core: the oracle gives the attacker more, and the holds that have it are
+  the stronger for that. Delay alone is the network attacker of every instance,
+  and no query concerns completion.
+- A pending value, in `inband.pv`, is disclosed for one candidate of epoch 1
+  that both endpoints follow into an exchange toward epoch 2, and each of five
+  queries shows one thing. With the whole candidate disclosed, as its epoch root
+  with its carried rekey secret, the record of epoch 1 is read (query 18) and a
+  record of epoch 2 stays secret (query 10). With its epoch root alone, the
+  record of epoch 1 is read (query 19), and a record of epoch 2 stays secret
+  although the secrets of every offer and answer toward epoch 2 are disclosed
+  (query 11). With the whole candidate and those secrets, a record of epoch 2 is
+  read (query 20). The secrets of an exchange are the X25519 scalar and the
+  ML-KEM decapsulation key of an offer and the X25519 scalar and the
+  encapsulation randomness of an answer, from which the attacker computes both
+  shared secrets and the rekey input. One setting discloses those of both sides
+  of every exchange, each after its frame was sent, so no query says which of
+  them suffices alone. Queries 1 to 4 disclose them to a party without the
+  Channel's state, and queries 12 and 13 on the replaced Channel. Of the cases
+  SPEC section 17 lists, the model does not express: a candidate that is
+  disclosed while the endpoints follow a competing one, so it does not show that
+  a discarded or superseded candidate leaves the carried rekey secret of the
+  followed transition as it was; a staged or committed transition apart from a
+  whole candidate, whose disclosure gives more; the derived epoch of an answer
+  that is being signed; a disclosure during an answer that is never sent; the
+  keys of a staged receive state at their positions; the interval between an
+  answer's encapsulation and its X25519 draw; or a copy that the standard
+  library keeps.
+- Queries 10, 11 and 18 to 20 of `inband.pv` start from a Channel that completed
+  one in-band exchange, which the model runs once, honestly and in one step. The
+  two endpoints draw its secrets, build and sign its two cores, and derive its
+  rekey input from its transcript and its two shared secrets; the attacker
+  receives both frames and takes no part. The root and the carried rekey secret
+  of epoch 1 are the combiner's two outputs for that input and the carried rekey
+  secret of epoch 0. These queries therefore rest on no result of another
+  instance, and they are statements about that fixed, honest first exchange,
+  which is outside the attacker's scheduling. No instance has a holder of the
+  active state choose the attempt of a first exchange, repeat or select its
+  frames, and then follow it into a second: queries 5 to 9 concern an exchange
+  such a holder schedules, and are not combined with these. The exchange the
+  attacker schedules here is the one toward epoch 2.
+- Queries 12 and 13 of `inband.pv` are what the models have of a Link's identity
+  check and of its seek after rekeys that abort (SPEC section 13). Each of the
+  two starts a seek for a channel made from a fresh handshake, and a seek may
+  stay unanswered while the current channel remains in use. The two queries hold
+  given a replacement: the model has the result of a seek that was answered, a
+  second Channel of the same identities and binding whose root is a fresh value,
+  with no handshake. It has no timer, no count of aborted rekeys and no key age.
+  That a handshake stays authenticated while a party has the use of the in-band
+  signers rests on the labels of the signed inputs, which differ; no model here
+  runs the handshake beside such a signer.
+- The thirteen holds of `inband.pv` are structural checks in this ideal model,
+  not independent computational results. The computational note argues the rekey
+  input, the origin of the two messages and the cases of a holder of Channel
+  state, and four CryptoVerif games check selected steps of that argument.
 - The nine Link models take a handshake as a fresh session secret that one
   initiator and one responder hold. Its authentication is `auth.pv`'s and is
   assumed, as is the binding of a Link to its two identities, which the
@@ -637,6 +776,20 @@ attack when durable one-time state is restored.
   erasure.
 - Identity-directory policy, timestamp freshness and the external durability
   mechanism behind OTK tombstones.
+- Of the in-band rekey: the order of attempts and superseding
+  (`rekeyprocedure.pv` has them for a handshake's candidates), and the choice
+  among several candidates: the model's responder takes a confirmation for an
+  answer only at the attempt value of its offer, and holds no other state of the
+  procedure; the one outstanding offer, the one in-band candidate and the one
+  answer in progress; the cached answer to a repeated offer; a receiver's checks
+  other than the tag, the epoch and attempt, and the signature; the limits on
+  failed verifications and on new answers; a Driver's schedule, its timers and
+  its aborts; a Link's identity-check intervals, its count of aborted rekeys,
+  its key age limit, whether a seek is answered and the channels it keeps after
+  it replaced them; erasure; the two composite labels and the ML-DSA context
+  apart from the message labels; the lengths of the frames; and the X25519
+  encodings a receiver refuses. The Go tests of the `record` package and its
+  vectors cover these (SPEC section 18).
 - Most of the record rekey state machine. `rekeyconfirm.pv` covers the
   confirmation exchange: who can make a verification succeed, with the
   attempt value chosen by the attacker. `rekeyprocedure.pv` covers what the

@@ -20,7 +20,9 @@ import (
 var recordSentinels = map[string]error{
 	"ErrAttemptPending": ErrAttemptPending, "ErrAuthentication": ErrAuthentication,
 	"ErrClosed": ErrClosed, "ErrDriverRecord": ErrDriverRecord, "ErrEpoch": ErrEpoch,
-	"ErrExhausted": ErrExhausted, "ErrLinkState": ErrLinkState, "ErrMalformed": ErrMalformed,
+	"ErrExhausted": ErrExhausted, "ErrInbandEncapsulated": ErrInbandEncapsulated,
+	"ErrInbandSignature": ErrInbandSignature, "ErrKeyAge": ErrKeyAge,
+	"ErrLinkState": ErrLinkState, "ErrMalformed": ErrMalformed,
 	"ErrNoChannel": ErrNoChannel, "ErrNotAdmitted": ErrNotAdmitted, "ErrNotSeeking": ErrNotSeeking,
 	"ErrOptionsMismatch": ErrOptionsMismatch, "ErrOutOfOrder": ErrOutOfOrder,
 	"ErrProbeLimited": ErrProbeLimited, "ErrProbeSpent": ErrProbeSpent,

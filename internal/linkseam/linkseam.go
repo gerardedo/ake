@@ -8,8 +8,10 @@
 // hold what a Link's channels are keyed from. Package record reaches them,
 // the two identity keys a Session authenticated, the record root NewChannel
 // consumes and the rekey input StageRekey and AddRekeyCandidate consume,
-// through the five functions below, which package ake sets when it is
-// initialized.
+// through the first five functions below, takes the hybrid primitives of an
+// in-band rekey through the five after them, and verifies the peer's
+// signatures on an in-band rekey through the last two. Package ake sets all
+// of them when it is initialized.
 //
 // Consume, ConsumeRecordRoot and ConsumeRekeyInput write each secret into
 // memory their caller holds and clears, rather than returning it, so that no
@@ -86,3 +88,59 @@ var ConsumeRecordRoot func(session any, root *[32]byte) error
 // record layer alone. The caller clears input. On error input is clear and
 // the Session is untouched.
 var ConsumeRekeyInput func(session any, input *[32]byte) error
+
+// KEMKey is an ML-KEM-1024 decapsulation key held by package ake.
+type KEMKey interface {
+	// Public returns the encapsulation key, a copy the caller owns. After
+	// Zero it returns an error that wraps ErrZeroed.
+	Public() ([1568]byte, error)
+	// Decapsulate returns the shared secret of ct, which the caller clears.
+	Decapsulate(ct []byte) ([]byte, error)
+	// Zero drops the key.
+	Zero()
+}
+
+// The hybrid primitives of an in-band rekey. Package record holds no
+// X25519 or ML-KEM-1024 code of its own: it takes both from package ake,
+// which runs them as a Session does, including under FIPS 140-only mode.
+
+// X25519Generate returns a fresh X25519 key pair. The caller clears priv.
+var X25519Generate func() (pub [32]byte, priv []byte, err error)
+
+// X25519 returns the shared secret of scalar and point, which the caller
+// clears. It refuses an all-zero scalar, which is what clearing a private
+// key leaves, with an error that wraps ErrInvalidKey, a point that is not
+// canonical or is of small order, before the multiplication, and a
+// small-order result.
+var X25519 func(scalar, point []byte) ([]byte, error)
+
+// X25519CheckPublic returns an error that wraps ErrInvalidKey or
+// ErrSmallOrderKey if point is not a canonical X25519 public key of large
+// order.
+var X25519CheckPublic func(point []byte) error
+
+// KEMGenerate returns a fresh ML-KEM-1024 key pair.
+var KEMGenerate func() (KEMKey, error)
+
+// KEMEncapsulate encapsulates a fresh shared secret, which the caller clears,
+// against the ML-KEM-1024 encapsulation key ek.
+var KEMEncapsulate func(ek []byte) (ss []byte, ct [1568]byte, err error)
+
+// The verification of the peer's signature on an in-band rekey. The signing
+// is ake.InbandSigner's; package record verifies through these two, which
+// rebuild the signed message from its parts under the in-band rekey's own
+// labels and verify both components of the composite signature.
+
+// VerifyInbandOffer reports whether signature is the signature of the
+// identity peer, the channel initiator's, on the offer core offer of the
+// channel with binding and instance. A peer that is not a valid public
+// identity, a core other than 1608 bytes, an all-zero binding or instance
+// and a signature of another length verify nothing.
+var VerifyInbandOffer func(peer []byte, binding [48]byte, instance [32]byte, offer, signature []byte) bool
+
+// VerifyInbandAnswer reports whether signature is the signature of the
+// identity peer, the channel responder's, on the answer core answer to the
+// offer core offer of the channel with binding and instance, refusing what
+// VerifyInbandOffer refuses and an answer core whose Epoch and Attempt are
+// not the offer core's.
+var VerifyInbandAnswer func(peer []byte, binding [48]byte, instance [32]byte, offer, answer, signature []byte) bool

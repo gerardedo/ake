@@ -4,37 +4,12 @@ package record_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"edo.dev/ake"
 	"edo.dev/ake/record"
 )
-
-// purposeStore holds the responder's single one-time prekey for this
-// example. A production store commits the consumption durably, as the
-// ake.OneTimePreKeyStore contract requires.
-type purposeStore struct{ key *ake.OneTimePreKeyPair }
-
-func (s *purposeStore) Lookup(_ context.Context, id ake.OneTimePreKeyID) (ake.OneTimePreKey, error) {
-	if s.key == nil || s.key.ID() != id {
-		return ake.OneTimePreKey{}, ake.ErrOneTimePreKeyUnavailable
-	}
-	return s.key.Public(), nil
-}
-
-func (s *purposeStore) TakeAndTombstone(_ context.Context, id ake.OneTimePreKeyID, expected ake.OneTimePreKeyDigest) (*ake.OneTimePreKeyPair, error) {
-	if s.key == nil || s.key.ID() != id {
-		return nil, ake.ErrOneTimePreKeyUnavailable
-	}
-	if public := s.key.Public(); public.Digest() != expected {
-		return nil, errors.New("one-time prekey changed before consumption")
-	}
-	key := s.key
-	s.key = nil
-	return key, nil
-}
 
 // The first record of a handshake says what the handshake is for, so that a
 // responder which already has a Channel for this peer knows whether to add a
@@ -65,6 +40,10 @@ func ExampleSealHandshakePurpose() {
 	if err != nil {
 		panic(err)
 	}
+	// The store owns the one-time prekey from here on: a take hands it to
+	// Accept, and Zero destroys it if none does.
+	store := newExampleOneTimeStore(otks...)
+	defer store.Zero()
 	bundle, err := ake.NewBundle(bob, spk)
 	if err != nil {
 		panic(err)
@@ -95,7 +74,7 @@ func ExampleSealHandshakePurpose() {
 	}
 
 	// Responder: accept the handshake, then open the purpose.
-	pending, err := ake.Accept(context.Background(), bob, spk, &purposeStore{key: otks[0]}, initial, ake.AcceptOptions{
+	pending, err := ake.Accept(context.Background(), bob, spk, store, initial, ake.AcceptOptions{
 		ExpectedInitiatorID: "alice", ExpectedIdentity: alice.Public(), ExpectedAppInfo: "example-channel-v1",
 	})
 	if err != nil {

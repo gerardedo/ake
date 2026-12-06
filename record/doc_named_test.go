@@ -296,7 +296,7 @@ func TestDocumentsStateTheKeptKeysTheFirstTickDirectionAndOptions(t *testing.T) 
 	for document, sentences := range map[string][]string{
 		"doc.go": {
 			"Open advances the receiving chain only after authentication and retains at most one replay window of skipped message keys.",
-			"A Link not ticked yet reports the instant one nanosecond after the zero time, which has passed at any time time.Now returns, so a new Link is ticked at once, also by an application that sets its timer only when Wake is not zero; from the first Tick on, the zero time means no timer is needed.",
+			"A Link not ticked yet, with nothing left to report, reports the instant one nanosecond after the zero time, which has passed at any time time.Now returns, so a new Link is ticked at once, also by an application that sets its timer only when Wake is not zero; from the first Tick on, the zero time means no timer is needed.",
 		},
 		"link.go": {
 			"Each direction has a name, which String returns and MarshalText writes, and the names are part of what a stored or logged RecordPosition holds, so they stay as they are: \"none\" for NoDirection, \"initiator to responder\" for InitiatorToResponder and \"responder to initiator\" for ResponderToInitiator.",
@@ -304,7 +304,8 @@ func TestDocumentsStateTheKeptKeysTheFirstTickDirectionAndOptions(t *testing.T) 
 			"MarshalText returns the direction as String gives it, so that a RecordPosition encodes its direction as a name: encoding/json writes it as a string. A value that has no name is written as Direction(n).",
 			"UnmarshalText reads what MarshalText wrote: a direction's name, or Direction(n) for any n from 0 to 255, also one that has a name. It returns an error matching ErrMalformed for anything else, and one matching ake.ErrUsage for a nil receiver, and leaves the direction as it was. The error states the length of the text it refuses and quotes its first 32 bytes at most.",
 			"String returns the direction's name. Unknown numeric values are formatted as Direction(n).",
-			"Options returns the options NewLink was given, as it was given them: the two identity keys, which are public, the Driver and Channel options, and the Rand reader itself. Driver.AAD is a copy, nil where NewLink was given nil and empty where it was given an empty slice, which the caller may change without changing the Link; the options cannot be changed through what Options returns. It is the zero LinkOptions on a nil Link and after Zero, as Status is.",
+			"Options returns the options NewLink was given, as it was given them: the two identity keys, which are public, the Driver and Channel options, and the Rand reader itself, with one exception: Signer is nil, since a signer holds a private key and the options are no way to reach it.",
+			"Driver.AAD is a copy, nil where NewLink was given nil and empty where it was given an empty slice, which the caller may change without changing the Link; the options cannot be changed through what Options returns. It is the zero LinkOptions on a nil Link and after Zero, as Status is.",
 		},
 	} {
 		text := foldDocument(t, document)

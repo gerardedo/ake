@@ -38,6 +38,9 @@ type framingKAT struct {
 		OpenerI2R         string `json:"opener_i2r"`
 		ConfirmationFrame string `json:"confirmation_frame"`
 		ReplyFrame        string `json:"reply_frame"`
+		InbandOfferWire   string `json:"inband_offer_wire"`
+		InbandOfferFrame  string `json:"inband_offer_frame"`
+		InbandAnswerFrame string `json:"inband_answer_frame"`
 	} `json:"driver"`
 	Link struct {
 		LinkRoot   string `json:"link_root"`
@@ -55,16 +58,20 @@ type framingKAT struct {
 			Digest           string `json:"digest"`
 			DriverAAD        string `json:"driver_aad"`
 			RecordAAD        string `json:"record_aad"`
+			DigestWithSigner string `json:"digest_with_signer"`
 		} `json:"options"`
-		EpochRoot      string `json:"epoch_root"`
-		AnswerFrame    string `json:"answer_frame"`
-		EchoFrame      string `json:"echo_frame"`
-		ReadyFrame     string `json:"ready_frame"`
-		DataFrame      string `json:"data_frame"`
-		AbandonedFrame string `json:"abandoned_frame"`
-		RefusalMAC     string `json:"refusal_mac"`
-		RefusalFrame   string `json:"refusal_frame"`
-		ControlFrame   string `json:"control_frame"`
+		EpochRoot         string `json:"epoch_root"`
+		AnswerFrame       string `json:"answer_frame"`
+		EchoFrame         string `json:"echo_frame"`
+		ReadyFrame        string `json:"ready_frame"`
+		DataFrame         string `json:"data_frame"`
+		AbandonedFrame    string `json:"abandoned_frame"`
+		RefusalMAC        string `json:"refusal_mac"`
+		RefusalFrame      string `json:"refusal_frame"`
+		ControlFrame      string `json:"control_frame"`
+		ChannelInstance   string `json:"channel_instance"`
+		InbandOfferFrame  string `json:"inband_offer_frame"`
+		InbandAnswerFrame string `json:"inband_answer_frame"`
 	} `json:"link"`
 }
 
@@ -205,16 +212,19 @@ func TestDriverFramingKnownAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var send, receiveChain [32]byte
+	var send, receiveChain, admitKey [32]byte
 	if err := deriveChains(&nextRoot, ake.RoleResponder, 1, &send, &receiveChain); err != nil {
 		t.Fatal(err)
 	}
-	b.ch.candidates = append(b.ch.candidates, &rekeyCandidate{epoch: 1, root: nextRoot, send: send, receive: receiveChain, rekeySecret: nextSecret})
+	if err := deriveAdmitKey(&nextRoot, binding, 1, &admitKey); err != nil {
+		t.Fatal(err)
+	}
+	b.ch.candidates = append(b.ch.candidates, &rekeyCandidate{epoch: 1, root: nextRoot, send: send, receive: receiveChain, rekeySecret: nextSecret, admitKey: admitKey})
 	if err := deriveChains(&nextRoot, ake.RoleInitiator, 1, &send, &receiveChain); err != nil {
 		t.Fatal(err)
 	}
 	staged := nextSecret
-	a.ch.installPending(1, &send, &receiveChain, &staged)
+	a.ch.installPending(1, &send, &receiveChain, &staged, &admitKey)
 	a.ch.attempt = confirmation.Attempt
 	a.ch.localConfirmation, a.ch.peerConfirmation, a.ch.peerConfirmationLive = confirmation, reply, true
 	a.phase, a.confirmation = driverAwaitingReply, confirmation
@@ -327,6 +337,12 @@ func TestLinkFramingKnownAnswer(t *testing.T) {
 		}
 		digest := opts.Digest()
 		assertKATBytes(t, "options digest", digest[:], want.Digest)
+		// The same options with an in-band signer: Digest reads only whether
+		// there is one.
+		signed := opts
+		signed.Signer = testIdentityFromByte(t, 0x5d)
+		withSigner := signed.Digest()
+		assertKATBytes(t, "options digest with a signer", withSigner[:], want.DigestWithSigner)
 		l, err := NewLink(opts)
 		if err != nil {
 			t.Fatal(err)
@@ -550,6 +566,73 @@ func TestLinkFramingKnownAnswer(t *testing.T) {
 	out = receive(l, decodeKATBytes(t, link.RefusalFrame))
 	if !errors.Is(out.Dropped, ErrOptionsMismatch) || !slices.Contains(out.Events, LinkOptionsMismatch) || l.attempt != nil {
 		t.Fatalf("refusal: dropped=%v events=%v attempt held=%v", out.Dropped, out.Events, l.attempt != nil)
+	}
+}
+
+// The in-band frames of the vectors come from the first case of the
+// "inband" block: its offer as Marshal gives it, the offer and the answer
+// as a Driver frames them, and the same behind the channel tag of the "link"
+// block, as a Link sends what its Driver returns. Two Drivers whose Channels
+// hold the case's state, draw its ephemerals and sign with its signatures
+// make both Driver frames byte for byte, and each takes the vector's frame
+// from the other: the responder answers the vector's offer frame with the
+// vector's answer frame, and the initiator answers the vector's answer
+// frame with its confirmation.
+func TestInbandFramingKnownAnswer(t *testing.T) {
+	vector := loadFramingKAT(t)
+	binding, cases := loadInbandKAT(t)
+	c := cases[0]
+	if c.Epoch != 0 || c.ChannelRoot != c.Root || c.ChannelRoot != vector.InitialRoot {
+		t.Fatalf("the first in-band case is of epoch %d of another channel; the frames are of epoch 0 of the channel of initial_root", c.Epoch)
+	}
+
+	// The 6331 bytes of Marshal: the core, the signature and the tag.
+	wire := decodeKATBytes(t, vector.Driver.InbandOfferWire)
+	if len(wire) != InbandOfferSize {
+		t.Fatalf("the offer of the vectors is %d bytes, want %d", len(wire), InbandOfferSize)
+	}
+	assertKATBytes(t, "offer as Marshal gives it", wire, c.OfferCore+c.OfferSignature+c.OfferTag)
+	offer, err := UnmarshalInbandOffer(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertKATBytes(t, "offer marshaled again", offer.Marshal(), vector.Driver.InbandOfferWire)
+
+	offerFrame := decodeKATBytes(t, vector.Driver.InbandOfferFrame)
+	answerFrame := decodeKATBytes(t, vector.Driver.InbandAnswerFrame)
+	for name, frame := range map[string][]byte{"offer": offerFrame, "answer": answerFrame} {
+		if len(frame) != inbandDriverFrameSize {
+			t.Fatalf("the Driver's %s frame of the vectors is %d bytes, want %d", name, len(frame), inbandDriverFrameSize)
+		}
+	}
+
+	useVectorPrimitives(t, inbandPrimitiveCases[0])
+	a := newInbandDriver(t, katChannel(t, ake.RoleInitiator, binding, c), inbandDriverOptions())
+	b := newInbandDriver(t, katChannel(t, ake.RoleResponder, binding, c), inbandDriverOptions())
+	sent, now := dueOffer(t, a, b)
+	assertKATBytes(t, "the initiator's offer frame", sent, vector.Driver.InbandOfferFrame)
+	answered := one(t, "the vector's offer frame", receive(t, "the vector's offer frame", b, now, offerFrame))
+	assertKATBytes(t, "the responder's answer frame", answered, vector.Driver.InbandAnswerFrame)
+	confirmation := one(t, "the vector's answer frame", receive(t, "the vector's answer frame", a, now, answerFrame))
+	if len(confirmation) != controlFrameSize || confirmation[0] != frameControl || confirmation[1] != controlConfirmation {
+		t.Fatalf("the vector's answer frame led to a frame of %d bytes beginning %x, want a confirmation", len(confirmation), confirmation[:min(2, len(confirmation))])
+	}
+
+	// A Link's in-band frames are its Driver's behind the channel tag.
+	var tag ChannelTag
+	copy(tag[:], decodeKATBytes(t, vector.Link.ChannelTag))
+	for _, f := range []struct {
+		name, want string
+		frame      []byte
+	}{
+		{"the Link's offer frame", vector.Link.InbandOfferFrame, offerFrame},
+		{"the Link's answer frame", vector.Link.InbandAnswerFrame, answerFrame},
+	} {
+		tagged := frameFor(tag, f.frame)
+		if len(tagged) != inbandLinkFrameSize {
+			t.Fatalf("%s is %d bytes, want %d", f.name, len(tagged), inbandLinkFrameSize)
+		}
+		assertKATBytes(t, f.name, tagged, f.want)
 	}
 }
 

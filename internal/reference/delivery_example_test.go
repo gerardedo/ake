@@ -21,6 +21,17 @@ import (
 // what an output holds in Send goes on the path. On this path the Links ask
 // for nothing more; an application also acts on DeliveryOutput.Link, as
 // LinkPair does on a Link's output.
+//
+// The example's dispatcher reads Delivered and Send alone, and it checks
+// that nothing else comes up on this path. An application also handles the
+// rest of a DeliveryOutput. On SealError it acts on the rest of the output
+// and calls Link.Rebuild; the queue keeps the message that Send accepted,
+// and passing it to Send again would deliver it twice. Stalled reports
+// messages that wait unacknowledged, at which the application waits or
+// probes (DeliveryUnacknowledged). PeerRestarted, with Unconfirmed, says
+// that the peer made a new Delivery and that the first Unconfirmed of this
+// end's unacknowledged messages may reach the peer's application twice,
+// which application deduplication has to absorb.
 func Example_delivery() {
 	dir := NewDirectory()
 	alice, err := NewParty("alice", dir)
@@ -69,11 +80,17 @@ func Example_delivery() {
 	}
 
 	// The record path. It drops every third frame it is given, in whichever
-	// direction, and hands over the others at the next step of the clock.
+	// direction, and puts the others in the receiving end's inbox. In each
+	// step of the clock alice reads her inbox first and bob his after her,
+	// so a frame alice sends reaches bob in the same step and one bob sends
+	// reaches alice in the next.
 	var inbox [2][][]byte
 	var received [2][]string
 	carried, lost := 0, 0
 	act := func(from int, out DeliveryOutput) {
+		if out.SealError != nil || out.Stalled != DeliveryNotStalled || out.PeerRestarted {
+			panic("an output this example does not handle")
+		}
 		for _, message := range out.Delivered {
 			received[from] = append(received[from], string(message))
 		}

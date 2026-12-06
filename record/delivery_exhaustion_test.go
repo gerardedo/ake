@@ -94,7 +94,7 @@ func TestDeliveryKeepsQueuedMessageUntilExhaustedChannelIsReplaced(t *testing.T)
 	}
 	checkQueued(d.Tick(now))
 
-	session, initial := sender.handshake()
+	session, initial := sender.handshake(now)
 	nonce, ciphertext, tag, err := sender.link.SealPurpose(session, record.PurposeRekey)
 	if err != nil {
 		session.Zero()

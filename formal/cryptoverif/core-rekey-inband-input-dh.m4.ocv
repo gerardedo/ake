@@ -1,0 +1,270 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   X25519 route of the in-band rekey input.
+
+   This is the prime-order ideal-group companion of the ML-KEM route game.
+   One offer slot draws an X25519 scalar and an ML-KEM key and builds its
+   core in a context, the binding and the channel instance identifier, of
+   the adversary's choice.  Up to NAnswers answer slots draw an X25519
+   scalar each, in a context and for an offered core of the adversary's
+   choice that carries the offer slot's X25519 value.  The offer slot
+   completes on at most one answer core.  The adversary receives the seed of
+   the ML-KEM key and the coins of every encapsulation, so the X25519 secret
+   is the only hidden input.  ML-KEM is a set of public functions here.  The
+   game states no secrecy premise on it and takes it as perfectly correct:
+   decapsulating an honest encapsulation under an honestly generated key
+   gives the encapsulated secret.
+
+   The rekey input is the in-band derivation at the transcript of the
+   context, the epoch, the attempt and the two cores, and at the two shared
+   secrets.  The derivation is a random oracle that the adversary also
+   evaluates.  The transcript hash is an injective constructor.
+
+   An answer slot whose context is the offer slot's and whose answered core
+   is the offer slot's core forms an exchange family with it.  Every
+   completion decapsulates the ciphertext of the core it is given, computes
+   the X25519 secret with the offer slot's scalar and derives its input at
+   its own transcript.  On the answer core of a family slot the completion
+   compares its input with that slot's, records the event InputsDiffer if
+   the two differ, and returns nothing else.  On any other core it returns
+   the input it derived: an answer core of a slot with another context, or
+   a core that carries a slot's X25519 value beside another ciphertext.
+
+   The queries are that InputsDiffer never happens, secrecy of the input of
+   every answer slot, and secrecy of the input the offer slot derives on a
+   family slot's answer core.  The game states nothing about the input that
+   a completion returns.  The exact X25519 curve/twist step remains the
+   computational note's SDH-X25519 premise.
+*)
+
+proof {
+  remove_assign binder offer_public;
+  crypto rom(InbandKDF);
+  crypto gdh(XDH) [variables: offer_scalar -> a, answer_scalar -> b .];
+  success
+}
+
+type xdh_scalar_t [fixed,large].
+type xdh_public_t [bounded,large].
+expand DH_basic(
+  xdh_public_t,
+  xdh_scalar_t,
+  XDHBase,
+  XDH,
+  XDHIdeal,
+  XDHMultiply
+).
+
+proba XDHPublicCollision1.
+proba XDHPublicCollision2.
+expand DH_proba_collision(
+  xdh_public_t,
+  xdh_scalar_t,
+  XDHBase,
+  XDH,
+  XDHIdeal,
+  XDHMultiply,
+  XDHPublicCollision1,
+  XDHPublicCollision2
+).
+
+proba AdvGDH.
+proba XDHRerandomizationDistance.
+include(`assumptions/prime-order-gdh.ocvl')
+expand GDH_PRIME_ORDER(
+  xdh_public_t,
+  xdh_scalar_t,
+  XDHBase,
+  XDH,
+  XDHIdeal,
+  XDHMultiply,
+  AdvGDH,
+  XDHRerandomizationDistance
+).
+
+(* ML-KEM as public functions of a seed and of coins the adversary holds. *)
+type kem_seed_t [fixed,large].
+type kem_coins_t [fixed,large].
+type kem_pkey_t [bounded,large].
+type kem_secret_t [fixed,large].
+type kem_ciphertext_t [bounded,large].
+fun KEMPublic(kem_seed_t): kem_pkey_t.
+fun EncapSecret(kem_pkey_t, kem_coins_t): kem_secret_t.
+fun EncapCiphertext(kem_pkey_t, kem_coins_t): kem_ciphertext_t.
+fun Decap(kem_ciphertext_t, kem_seed_t): kem_secret_t.
+equation forall seed: kem_seed_t, coins: kem_coins_t;
+  Decap(EncapCiphertext(KEMPublic(seed), coins), seed) =
+  EncapSecret(KEMPublic(seed), coins).
+
+(*
+   An offer core is Epoch || Attempt || XPub || EK and an answer core
+   Epoch || Attempt || XPub || CT.  Transcript stands for
+   SHA-384(AAD(L_tr, B, CID, Epoch, Attempt, O, A)).
+*)
+type binding_t [fixed].
+type instance_t [fixed].
+type epoch_t [fixed].
+type attempt_t [fixed].
+type offer_core_t [bounded].
+type answer_core_t [bounded].
+fun OfferCore(
+  epoch_t,
+  attempt_t,
+  xdh_public_t,
+  kem_pkey_t
+): offer_core_t [data].
+fun AnswerCore(
+  epoch_t,
+  attempt_t,
+  xdh_public_t,
+  kem_ciphertext_t
+): answer_core_t [data].
+
+type transcript_t [bounded].
+fun Transcript(
+  binding_t,
+  instance_t,
+  epoch_t,
+  attempt_t,
+  offer_core_t,
+  answer_core_t
+): transcript_t [data].
+
+(* Used only by check.sh's negative controls, which take the binding or the
+   instance identifier out of the transcript.  Their edits match the first
+   line of each Transcript call, which holds the two context arguments. *)
+const NoBinding: binding_t.
+const NoInstance: instance_t.
+
+(*
+   InbandKDF is the derivation of the rekey input from the transcript, as
+   the HKDF salt, and the two shared secrets: a random oracle on the three.
+*)
+type hash_key_t [fixed].
+type rekey_input_t [fixed,large].
+expand ROM_hash_large_3(
+  hash_key_t,
+  transcript_t,
+  kem_secret_t,
+  xdh_public_t,
+  rekey_input_t,
+  InbandKDF,
+  InbandKDFOracle,
+  NInbandKDFQueries
+).
+
+type answer_result_t [bounded].
+fun AnswerSome(answer_core_t, kem_coins_t): answer_result_t [data].
+const AnswerNone: answer_result_t.
+
+type complete_result_t [bounded].
+fun CompleteOther(rekey_input_t): complete_result_t [data].
+const CompleteFamily: complete_result_t.
+const CompleteNone: complete_result_t.
+
+param NAnswers.
+
+event InputsDiffer.
+
+query secret answer_input.
+query secret initiator_input.
+query event(InputsDiffer) ==> false.
+
+process
+  Start() :=
+    kdf_key <-R hash_key_t;
+    return();
+    (
+      run InbandKDFOracle(kdf_key)
+    |
+      Offer(
+        binding: binding_t,
+        instance: instance_t,
+        epoch: epoch_t,
+        attempt: attempt_t
+      ) :=
+        offer_seed <-R kem_seed_t;
+        offer_scalar <-R xdh_scalar_t;
+        offer_public <- XDH(XDHBase, offer_scalar);
+        let offer_core = OfferCore(
+          epoch,
+          attempt,
+          offer_public,
+          KEMPublic(offer_seed)
+        ) in
+        return((offer_core, offer_seed));
+        (
+          (foreach answer <= NAnswers do
+           Answer(
+             answer_binding: binding_t,
+             answer_instance: instance_t,
+             answered_core: offer_core_t
+           ) :=
+             let OfferCore(
+               answered_epoch,
+               answered_attempt,
+               =offer_public,
+               answered_ek
+             ) = answered_core in (
+               answer_scalar <-R xdh_scalar_t;
+               answer_coins <-R kem_coins_t;
+               let answer_core: answer_core_t = AnswerCore(
+                 answered_epoch,
+                 answered_attempt,
+                 XDH(XDHBase, answer_scalar),
+                 EncapCiphertext(answered_ek, answer_coins)
+               ) in
+               let answer_transcript = Transcript(answer_binding, answer_instance,
+                 answered_epoch,
+                 answered_attempt,
+                 answered_core,
+                 answer_core
+               ) in
+               let answer_input: rekey_input_t = InbandKDF(
+                 kdf_key,
+                 answer_transcript,
+                 EncapSecret(answered_ek, answer_coins),
+                 XDH(offer_public, answer_scalar)
+               ) in
+               return(AnswerSome(answer_core, answer_coins))
+             ) else return(AnswerNone)
+          ) |
+          Complete(completed_core: answer_core_t) :=
+            let AnswerCore(
+              =epoch,
+              =attempt,
+              completed_public,
+              completed_ciphertext
+            ) = completed_core in (
+              let completed_transcript = Transcript(binding, instance,
+                epoch,
+                attempt,
+                offer_core,
+                completed_core
+              ) in
+              let completed_input = InbandKDF(
+                kdf_key,
+                completed_transcript,
+                Decap(completed_ciphertext, offer_seed),
+                XDH(completed_public, offer_scalar)
+              ) in
+              find family <= NAnswers suchthat
+                defined(answer_core[family], answered_core[family],
+                  answer_binding[family], answer_instance[family],
+                  answer_input[family]) &&
+                answer_core[family] = completed_core &&
+                answered_core[family] = offer_core &&
+                answer_binding[family] = binding &&
+                answer_instance[family] = instance
+              then (
+                let initiator_input: rekey_input_t = completed_input in
+                if initiator_input = answer_input[family] then
+                  return(CompleteFamily)
+                else (
+                  event InputsDiffer;
+                  return(CompleteFamily)
+                )
+              ) else return(CompleteOther(completed_input))
+            ) else return(CompleteNone)
+        )
+    )

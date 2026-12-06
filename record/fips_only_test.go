@@ -90,8 +90,12 @@ func runFIPSOnlyCopies(t *testing.T, name, copyVar string) {
 // with GODEBUG=fips140=only, and there a Channel pair exchanges a record
 // each way, a Driver pair carries out a rekey and exchanges a record each
 // way on the new epoch, and a Link pair settles on a channel from a
-// handshake and exchanges a record each way. The three subtests,
-// fipsOnlyChannel, fipsOnlyDriver and fipsOnlyLink, are its exercises: each
+// handshake and exchanges a record each way, the hybrid seams of the
+// in-band rekey agree on an X25519 and an ML-KEM-1024 shared secret and
+// verify an identity's signatures on an offer and an answer, and a
+// Channel pair carries out an in-band rekey and exchanges a record each way
+// on the new epoch. The five subtests, fipsOnlyChannel, fipsOnlyDriver,
+// fipsOnlyLink, fipsOnlySeam and fipsOnlyInband, are its exercises: each
 // calls done as its last statement, and the copy requires each to have
 // reached it; it then logs fipsOnlyEnforced as its last statement, after
 // its check found the mode enforced. runFIPSOnlyCopies holds only that this
@@ -114,7 +118,9 @@ func TestRecordLayerWorksInFIPS140OnlyMode(t *testing.T) {
 	t.Run("Channel", func(t *testing.T) { fipsOnlyChannel(t, exercises) })
 	t.Run("Driver", func(t *testing.T) { fipsOnlyDriver(t, exercises) })
 	t.Run("Link", func(t *testing.T) { fipsOnlyLink(t, exercises) })
-	exercises.require(t, map[string]int{"fipsOnlyChannel": 1, "fipsOnlyDriver": 1, "fipsOnlyLink": 1})
+	t.Run("Seam", func(t *testing.T) { fipsOnlySeam(t, exercises) })
+	t.Run("Inband", func(t *testing.T) { fipsOnlyInband(t, exercises) })
+	exercises.require(t, map[string]int{"fipsOnlyChannel": 1, "fipsOnlyDriver": 1, "fipsOnlyLink": 1, "fipsOnlySeam": 1, "fipsOnlyInband": 1})
 	// Logged last, so that the line says the test function reached its end.
 	t.Log(fipsOnlyEnforced)
 }

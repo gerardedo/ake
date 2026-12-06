@@ -355,8 +355,8 @@ func moreOneTimePreKeys(e *linkExampleEnd, n int) {
 	if err != nil {
 		panic(err)
 	}
+	e.store.add(otks...)
 	for _, otk := range otks {
-		e.store[otk.ID()] = otk
 		e.published = append(e.published, otk.Public())
 	}
 }

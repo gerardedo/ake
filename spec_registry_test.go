@@ -211,11 +211,12 @@ func TestRegistrySizesAreTheConstants(t *testing.T) {
 	}
 }
 
-// The registry's sizes of a Driver data frame, a Link data frame and a Link
-// control frame are those of the frames of the record layer's known-answer
+// The registry's sizes of a Driver data frame, a Link data frame, a Link
+// control frame, an in-band offer or answer and the in-band frames of a
+// Driver and of a Link are those of the record layer's known-answer
 // vectors: what a data frame adds to the plaintext it carries, and the
-// whole of a control frame. The vectors come from a second implementation,
-// and the tests of package record hold the frames the code makes to them.
+// whole of the others. The vectors come from a second implementation, and
+// the tests of package record hold the frames the code makes to them.
 func TestRegistryFrameSizesAreThoseOfTheRecordVectors(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("record", "testdata", "kat.json"))
 	if err != nil {
@@ -224,11 +225,16 @@ func TestRegistryFrameSizesAreThoseOfTheRecordVectors(t *testing.T) {
 	var vector struct {
 		Plaintext string `json:"plaintext"`
 		Driver    struct {
-			DataI2R string `json:"data_i2r"`
+			DataI2R           string `json:"data_i2r"`
+			InbandOfferWire   string `json:"inband_offer_wire"`
+			InbandOfferFrame  string `json:"inband_offer_frame"`
+			InbandAnswerFrame string `json:"inband_answer_frame"`
 		} `json:"driver"`
 		Link struct {
-			DataFrame    string `json:"data_frame"`
-			ControlFrame string `json:"control_frame"`
+			DataFrame         string `json:"data_frame"`
+			ControlFrame      string `json:"control_frame"`
+			InbandOfferFrame  string `json:"inband_offer_frame"`
+			InbandAnswerFrame string `json:"inband_answer_frame"`
 		} `json:"link"`
 	}
 	if err := json.Unmarshal(raw, &vector); err != nil {
@@ -251,6 +257,11 @@ func TestRegistryFrameSizesAreThoseOfTheRecordVectors(t *testing.T) {
 		{"a Driver data frame", `^its plaintext and (\d+) bytes: `, size("driver data_i2r", vector.Driver.DataI2R) - plaintext},
 		{"a Link data frame", `^its plaintext and (\d+) bytes: `, size("link data_frame", vector.Link.DataFrame) - plaintext},
 		{"a Link control frame", `^(\d+) bytes: `, size("link control_frame", vector.Link.ControlFrame)},
+		{"in-band offer, in-band answer", `^(\d+) bytes each: `, size("driver inband_offer_wire", vector.Driver.InbandOfferWire)},
+		{"a Driver in-band frame", `^(\d+) bytes: `, size("driver inband_offer_frame", vector.Driver.InbandOfferFrame)},
+		{"a Driver in-band frame", `^(\d+) bytes: `, size("driver inband_answer_frame", vector.Driver.InbandAnswerFrame)},
+		{"a Link in-band frame", `^(\d+) bytes: `, size("link inband_offer_frame", vector.Link.InbandOfferFrame)},
+		{"a Link in-band frame", `^(\d+) bytes: `, size("link inband_answer_frame", vector.Link.InbandAnswerFrame)},
 	} {
 		value, found := sizes[row.name]
 		if !found {

@@ -532,8 +532,7 @@ func TestLinkStepKeptAfterAProbeEndedSeekIsBroughtBackByTheApplicationOnly(t *te
 func TestLinkAsksAtOnceWhenItsDriverNeedsARebuild(t *testing.T) {
 	n := outageAProbeEnded(t)
 	a := n.a
-	var out LinkOutput
-	a.l.lost(n.now, &out)
+	out := quietly(a.l, func() { a.l.lost(n.now) })
 	if a.l.step != a.l.ceiling() || !a.l.nextNeed.Equal(n.now) {
 		t.Fatalf("after the channel was lost: step %v, next request in %v", a.l.step, a.l.nextNeed.Sub(n.now))
 	}

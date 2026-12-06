@@ -12,6 +12,11 @@ test seed and reproduces the deterministic signature at each bundle,
 one-time prekey, initial message and envelope. The test also checks the
 Ed25519 components and requires CIRCL to refuse an altered ML-DSA signature,
 an empty ML-DSA context and a signature checked against the raw statement.
+A second test does the same for the two in-band rekey cases of
+`record/testdata/kat.json`: it rebuilds each offer's and answer's signed
+message, reproduces the ML-DSA-87 component under the in-band composite
+label as its context, and requires CIRCL to refuse it under the handshake's
+label, the other kind's label or an empty context.
 The root module tests the fixed Ed25519 component vectors
 (`testdata/kat-signatures.json`) and the record package's vectors
 separately.

@@ -19,8 +19,11 @@ var (
 	// ErrRotationPending reports that a prepared Rotation has not yet been
 	// published or aborted, or that another PrepareRotation is generating
 	// one. PrepareRotation, PrepareReplenishment and Close refuse until it
-	// is; finish or abort that Rotation and retry. Manager.PendingRotation
-	// returns it.
+	// is; settle that Rotation with a call its last error permits ("After an
+	// error" in the package documentation), and retry. Once a Publish that
+	// called the backend has failed in another way than ErrNotPublished,
+	// the only such call is Publish again. Manager.PendingRotation returns
+	// it.
 	ErrRotationPending = errors.New("ake/prekey: rotation already pending")
 	// ErrGraceActive reports that PrepareRotation was called while the
 	// previous epoch is still in its grace period. Call RetirePrevious first.
@@ -1589,9 +1592,16 @@ func (s rotationState) transitionError() error {
 //   - after a failed Stage: Stage or Abort;
 //   - after a successful Stage: Publish or Abort;
 //   - after a Publish error that matches ErrNotPublished, when no Publish on
-//     this Rotation failed in another way before it: Publish or Abort;
-//   - after any other failed Publish, a cancelled context included: Publish
-//     only, repeated until it succeeds;
+//     this Rotation reached the backend and failed in another way before
+//     it: Publish or Abort;
+//   - after a Publish that reached the backend and failed other than with
+//     ErrNotPublished, a context that the backend reported included:
+//     Publish only, from then on, repeated until it succeeds;
+//   - after a Publish that returned before calling the backend, for a nil
+//     context or for one that had ended: whatever was valid before it. A
+//     context error alone does not say that this is the case, because
+//     Backend.Publish may report the context after it was called; Publish
+//     says what to do then;
 //   - after an Abort that failed in Backend.Discard: Abort only, repeated
 //     until it succeeds;
 //   - after an Abort that returned before calling the backend, for a nil
@@ -1752,8 +1762,8 @@ func (r *Rotation) Stage(ctx context.Context) error {
 // What may follow depends on the error and on the attempts before it:
 //
 //   - The error matches ErrNotPublished and no earlier Publish on this
-//     Rotation failed in another way. Nothing became public. Publish again
-//     or Abort.
+//     Rotation reached the backend and failed in another way. Nothing
+//     became public. Publish again or Abort.
 //   - Any other error, including a cancelled or expired context that the
 //     backend reports, a Backend.Publish that panics, and an ErrNotPublished
 //     that follows an earlier ambiguous failure. The candidate may be
@@ -1863,17 +1873,22 @@ func (r *Rotation) Publish(ctx context.Context) error {
 // PrepareRotation and Close are free to proceed.
 //
 // Abort is allowed before Stage was called, after a Stage that failed or
-// succeeded, after a Publish whose every failure matched ErrNotPublished,
-// and after a failed Abort. Before any Stage call it makes no backend call
-// and cannot fail. In the other cases it calls Backend.Discard; an error
-// from it is returned as it is, the Rotation stays pending, and the only
-// valid call is Abort again, repeated until it returns nil. Stage and
-// Publish return ErrInvalidState once an Abort has called Backend.Discard,
-// whether or not that call succeeded.
+// succeeded, after a Publish that failed with ErrNotPublished when no
+// Publish before it reached the backend and failed in another way, after a
+// Publish that returned before calling the backend, if Abort was allowed
+// before it, and after a failed Abort. Until a Stage call reaches the
+// backend it makes no backend call and cannot fail; a Stage that returned
+// before calling the backend, such as one whose context had ended, does
+// not count. In the other cases it calls Backend.Discard; an error from it
+// is returned as it is, the Rotation stays pending, and the only valid call
+// is Abort again, repeated until it returns nil. Stage and Publish return
+// ErrInvalidState once an Abort has called Backend.Discard, whether or not
+// that call succeeded.
 //
 // Abort returns ErrInvalidState, and changes nothing, on a copy of the
-// Rotation, after a Publish that failed with anything but ErrNotPublished,
-// after a Publish that succeeded and after an Abort that succeeded. A copy
+// Rotation, after a Publish that reached the backend and failed other than
+// with ErrNotPublished, after a Publish that succeeded and after an Abort
+// that succeeded. A copy
 // scrubs none of the candidate's keys. After such a Publish failure the
 // candidate is resolved by Publish alone. Abort returns ErrBusy while
 // another call on this Rotation is running.

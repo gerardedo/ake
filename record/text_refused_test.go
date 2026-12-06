@@ -47,7 +47,7 @@ func TestLinkEventNameReaderMustBeAtLeastAsNewAsTheWriter(t *testing.T) {
 }
 
 // The error of an UnmarshalText that refuses a text states the length of the
-// text and quotes its first 32 bytes at most, for each of the five types of
+// text and quotes its first 32 bytes at most, for each of the seven types of
 // this package that have the method. The text is whatever a caller was given
 // to decode: 65,536 bytes of it leave an error of a few hundred bytes at
 // most, also where every quoted byte is written as an escape, and nothing of
@@ -60,6 +60,8 @@ func TestUnmarshalTextErrorsQuoteAtMostTheFirstBytesOfWhatTheyRefuse(t *testing.
 		"LinkEvent":        func(text []byte) error { return new(LinkEvent).UnmarshalText(text) },
 		"DriverEvent":      func(text []byte) error { return new(DriverEvent).UnmarshalText(text) },
 		"HandshakePurpose": func(text []byte) error { return new(HandshakePurpose).UnmarshalText(text) },
+		"InbandOffer":      func(text []byte) error { return new(InbandOffer).UnmarshalText(text) },
+		"InbandAnswer":     func(text []byte) error { return new(InbandAnswer).UnmarshalText(text) },
 	}
 	const shown = 32
 	// The longest an error may be: the sentinel, the type, the length and

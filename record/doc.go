@@ -36,9 +36,10 @@
 // A Driver wraps a Channel, taken at epoch 0 with no rekey under way
 // (NewDriver), and does that work: it frames application data in typed
 // records and the two rekey values in control frames outside the record
-// sequence, retransmits what a rekey is waiting on, keeps an early
-// confirmation, times out, and reports when a rekey has completed, was
-// aborted, or left the pair needing a rebuild.
+// sequence, and with an in-band signer the offer and the answer of an
+// in-band rekey in frames of their own, retransmits what a rekey is waiting
+// on, keeps an early confirmation, times out, and reports when a rekey has
+// completed, was aborted, or left the pair needing a rebuild.
 //
 // A Link owns the Drivers toward one peer. It keeps one channel up: it asks
 // for a handshake when it has none, builds a new channel beside the current
@@ -54,26 +55,31 @@
 // (Link, "What a Link guarantees", and "A copy of a record the path lost"
 // below).
 //
-// None of the three has I/O, goroutines or a clock of its own. Use a Link
-// unless the application manages its channels itself; use a Driver for one
-// channel whose replacement the application handles; use a Channel directly
-// only for a framing of your own or per-record associated data. Both
-// endpoints of a pair must make the same choice: a Link's frames, a Driver's
-// frames and a Channel's records are three formats. Link.SealPurpose marks
-// a handshake toward the Link's peer as a new channel or a rekey with what
-// the Link holds, and SealLinkPurpose does so with a tag and an options
-// digest the caller passes; SealHandshakePurpose and OpenHandshakePurpose
-// do so for the other two levels. The levels also differ in what a
-// rollback of the responder's one-time-prekey store costs: a Channel or a
-// Driver made from a handshake that is accepted a second time seals under
-// message keys already used, each record with a fresh IV, and opens again
-// the records recorded from its first life, and a Link's channel, whose
-// keys come from a salt each life draws, does neither except with
-// negligible probability. That probability includes two lives drawing the
-// same salt, 2^-128 for each pair of lives, different salts deriving the
-// same keys, and an attacker's advantage against the primitives. That no
-// recorded record opens again is proved for records of epoch 0 and
-// expected, not proved, for later epochs (SPEC.md sections 10, 13 and 17).
+// None of the three has I/O, goroutines or a clock of its own, with one
+// exception: a Driver or a Link with an in-band signer gives each call to
+// that signer a context that ends at most a rekey timeout of real time
+// after the Driver made it, when it began the step that signs; a signer
+// that does not heed its context is not stopped ("In-band rekeys" below).
+// Use a Link unless the application manages its channels itself;
+// use a Driver for one channel whose replacement the application handles;
+// use a Channel directly only for a framing of your own or per-record
+// associated data. Both endpoints of a pair must make the same choice: a
+// Link's frames, a Driver's frames and a Channel's records are three
+// formats. Link.SealPurpose marks a handshake toward the Link's peer as a
+// new channel or a rekey with what the Link holds, and SealLinkPurpose does
+// so with a tag and an options digest the caller passes;
+// SealHandshakePurpose and OpenHandshakePurpose do so for the other two
+// levels. The levels also differ in what a rollback of the responder's
+// one-time-prekey store costs: a Channel or a Driver made from a handshake
+// that is accepted a second time seals under message keys already used,
+// each record with a fresh IV, and opens again the records recorded from
+// its first life, and a Link's channel, whose keys come from a salt each
+// life draws, does neither except with negligible probability. That
+// probability includes two lives drawing the same salt, 2^-128 for each
+// pair of lives, different salts deriving the same keys, and an attacker's
+// advantage against the primitives. That no recorded record opens again is
+// proved for records of epoch 0 and expected, not proved, for later epochs
+// (SPEC.md sections 10, 13 and 17).
 //
 // A field can be added to an exported struct of this package. Every
 // exported struct that has an exported field begins with a blank field, so
@@ -105,21 +111,25 @@
 //
 // # Rekey
 //
-// Rekey is staged after a fresh ake handshake for the same authenticated role,
-// parties, context and application. Its next root combines the fresh
-// Session's rekey-input export and a one-way rekey secret carried from the
-// current Channel, each keying HMACs of its own over the other's commitment
-// (SPEC.md section 11), so neither input alone controls the next epoch.
-// That secret is domain-separated from epoch roots and cannot recreate
-// erased message keys. StageRekey on the initiator and AddRekeyCandidate on
-// the responder retain both derived next-epoch chains without changing the
-// active epoch.
+// A rekey takes its rekey input from a fresh ake handshake for the same
+// authenticated role, parties, context and application, or, on a Channel
+// with an in-band signer, from the signed exchange that "In-band rekeys"
+// below describes. Its next root combines that input, for a handshake the
+// fresh Session's rekey-input export, and a one-way rekey secret carried
+// from the current Channel, each keying HMACs of its own over the other's
+// commitment (SPEC.md section 11), so neither input alone controls the next
+// epoch. That secret is domain-separated from epoch roots and cannot
+// recreate erased message keys. StageRekey on the initiator and
+// AddRekeyCandidate on the responder, and CompleteInbandRekey and
+// AnswerInbandRekey for an in-band rekey, retain both derived next-epoch
+// chains without changing the active epoch.
 //
-// The channel's original initiator starts every rekey handshake and alone
-// decides whether the staged transition happens; the responder never switches
-// first and, once committed, never withdraws on its own. The initiator
-// numbers its attempts, and the number travels in every confirmation. The
-// steps are:
+// The channel's original initiator starts every rekey, by its handshake or
+// by its in-band offer, and alone decides whether the staged transition
+// happens; the responder never switches first and, once committed, never
+// withdraws on its own. The initiator numbers its attempts of both kinds,
+// and the number travels in every confirmation. The steps of a rekey from a
+// handshake are:
 //
 //  1. The initiator calls StageRekey and the responder calls
 //     AddRekeyCandidate. The initiator's call returns its confirmation: the
@@ -154,10 +164,76 @@
 //	Time to rekey; a fresh     StageRekey
 //	handshake to the peer is     confirmation              Send it. Start a timer.
 //	done                                                   Resend it at intervals.
-//	                             ErrRekeyState             A transition is unfinished:
-//	                                                       complete or abort it first.
-//	                                                       The Session is still usable.
+//	                             ErrRekeyState             The Session is still usable. A
+//	                                                       transition is staged: complete
+//	                                                       or abort it first. After
+//	                                                       ActivateRekey, until the
+//	                                                       peer's first record of the new
+//	                                                       epoch, wait for that record;
+//	                                                       AbortRekey refuses then.
 //	                             ErrExhausted              Rebuild the Channel pair.
+//	Time to rekey, with an     OfferInbandRekey
+//	in-band signer               offer                     Send it. Start a timer.
+//	                                                       Resend it at intervals.
+//	                             ErrRekeyState itself      No offer was made. Either an
+//	                             (err == ErrRekeyState)    offer or a transition is
+//	                                                       unfinished: complete or abort
+//	                                                       it first, and after
+//	                                                       ActivateRekey wait as for
+//	                                                       StageRekey. Or AbortRekey
+//	                                                       withdrew this call's offer
+//	                                                       while it was signed, which
+//	                                                       leaves nothing unfinished:
+//	                                                       offer again.
+//	                             ErrExhausted itself       Rebuild the Channel pair.
+//	                             (err == ErrExhausted)
+//	                             ErrClosed itself          The Channel is closed: use a
+//	                             (err == ErrClosed)        fresh one.
+//	                             ake.ErrUsage              Fix the cause first: a nil or
+//	                                                       responder Channel, no signer,
+//	                                                       a nil ctx, a signature of the
+//	                                                       wrong length, or a misuse the
+//	                                                       signer reported.
+//	                             other errors              The call made no offer: ctx
+//	                                                       was done, a key could not be
+//	                                                       drawn, or the signer failed.
+//	                                                       Offer again once the cause
+//	                                                       is gone: a call that failed
+//	                                                       after its reservation spent
+//	                                                       an attempt number. An error
+//	                                                       of the signer can match any
+//	                                                       sentinel but
+//	                                                       ErrInbandSignature and
+//	                                                       ErrInbandEncapsulated, and
+//	                                                       never equals one, so the
+//	                                                       rows above that compare
+//	                                                       with == leave it here.
+//	An in-band answer          CompleteInbandRekey
+//	arrives                      confirmation              Send it, as one from
+//	                                                       StageRekey.
+//	                             ErrInbandSignature        Drop the answer; count the
+//	                                                       call toward the limit
+//	                                                       ("In-band rekeys").
+//	                             ErrClosed                 The Channel is closed: use a
+//	                                                       fresh one.
+//	                             ake.ErrUsage              Fix the cause first: a nil or
+//	                                                       responder Channel, or no
+//	                                                       signer.
+//	                             ErrRekeyState             No signed offer awaits it: the
+//	                                                       answer is late or repeated,
+//	                                                       the offer was withdrawn, or
+//	                                                       it is still being signed.
+//	                                                       Drop the answer. A transition
+//	                                                       already staged goes on: keep
+//	                                                       resending its confirmation,
+//	                                                       and abort only when the timer
+//	                                                       ends.
+//	                             other errors              Drop the answer, keep
+//	                                                       waiting. A fault of the
+//	                                                       derivation, which a valid
+//	                                                       answer does not cause, has
+//	                                                       withdrawn the offer: no
+//	                                                       answer completes it.
 //	A reply arrives            VerifyRekeyConfirmation
 //	                             nil                       ActivateRekey, then send a
 //	                                                       record on the new epoch and
@@ -166,7 +242,12 @@
 //	                             ErrRekeyState             Nothing is staged: drop it.
 //	The timer ends with no     AbortRekey
 //	verified reply               nil                       Start again with a fresh
-//	                                                       handshake when convenient.
+//	                                                       handshake or a new offer
+//	                                                       when convenient.
+//	                             ErrRekeyState             Nothing was outstanding, as
+//	                                                       after a derivation fault of
+//	                                                       CompleteInbandRekey: start
+//	                                                       again as for nil.
 //	After ActivateRekey, on    ReceiveEpoch and Epoch
 //	the application's timer      equal                     The rekey is complete.
 //	                             differ at the timeout     Rebuild the Channel pair.
@@ -181,6 +262,16 @@
 //	the peer is accepted and     nil                       Offer the kept confirmation
 //	opened                                                 again, if one is kept.
 //	                             any error                 Zero the Session. Tell nobody.
+//	An in-band offer arrives,  AnswerInbandRekey
+//	with an in-band signer       answer                    Send it back. Unless it is,
+//	                                                       byte for byte, the answer
+//	                                                       returned last, count the call
+//	                                                       toward the answer limit.
+//	                             ErrInbandSignature        Drop the offer; count the
+//	                                                       call toward the limit.
+//	                             ErrInbandEncapsulated     Drop the offer; count the
+//	                                                       call toward the answer limit.
+//	                             other errors              Drop the offer.
 //	A confirmation arrives     AcceptRekeyConfirmation
 //	                             reply                     Send it, the same way.
 //	                             ErrRekeyUnmatched         Keep the value if nothing is
@@ -192,8 +283,12 @@
 //	Epoch                                                  soon; the initiator waits for
 //	                                                       it. Keep its bytes.
 //	Open returns ErrReplay     none
-//	or ErrTooOld while those                               The initiator is still
-//	bytes are kept                                         waiting: retransmit them.
+//	or ErrTooOld while those                               The initiator may still be
+//	bytes are kept                                         waiting, but the header that
+//	                                                       drew the refusal is not
+//	                                                       authenticated: retransmit
+//	                                                       them at most once per resend
+//	                                                       interval.
 //	Candidates unnamed for     AbortRekey
 //	longer than its timeout      nil                       The candidates are gone.
 //	                             ErrRekeyCommitted         Keep waiting for the initiator.
@@ -231,19 +326,23 @@
 // the confirmation arrives before its handshake, with no error anywhere: the
 // only symptom is the initiator timing out again and again.
 //
-// The responder holds up to 4 candidates, one for each AddRekeyCandidate. A
-// fifth destroys the oldest, and a confirmation that names a destroyed one
-// gets ErrRekeyUnmatched until the initiator times out and tries again.
-// Every attempt costs the responder one one-time prekey, whether or not its
-// candidate is used. The initiator has one staged attempt at a time: its
-// StageRekey returns ErrRekeyState while a transition is staged.
+// The responder holds up to 4 candidates from handshakes, one for each
+// AddRekeyCandidate, and beside them at most one in-band candidate
+// (AnswerInbandRekey). A fifth from a handshake destroys the oldest of the
+// four, and a confirmation that names a destroyed one gets
+// ErrRekeyUnmatched until the initiator times out and tries again.
+// Every attempt from a handshake costs the responder one one-time prekey,
+// whether or not its candidate is used; an in-band attempt costs none. The
+// initiator has one staged attempt at a time: its StageRekey returns
+// ErrRekeyState while a transition is staged.
 //
 // # Aborting a rekey
 //
 // The initiator may call AbortRekey at any time before it activates, for
 // example when no matching reply arrives in time. It sends nothing about an
-// abort. Its next attempt is a fresh handshake with the next attempt number;
-// the numbers only go up for the lifetime of the Channel.
+// abort. Its next attempt, a fresh handshake or a new in-band offer, has
+// the next attempt number; the numbers only go up for the lifetime of the
+// Channel.
 //
 // The responder may call AbortRekey only while it has not committed; the
 // call destroys its candidates, and it should make it when candidates have
@@ -268,15 +367,108 @@
 // ErrRekeyStalled. Promotion then destroys the old receive state, so later
 // stragglers must be resent under the new epoch. Every Channel method is safe
 // to call concurrently with every other, and each rekey call takes effect
-// completely or returns an error and changes nothing. The package does not
-// order the steps: a call made before the step it depends on is refused with
-// ErrRekeyState, not queued, so the application sequences each endpoint's
-// rekey steps itself. Before another rekey starts, each endpoint must
-// authenticate a current-epoch record from its peer so both receiving
-// directions have promoted. The package defines the confirmation values and
-// the order of the steps, and sends nothing itself: the application carries
-// the handshake and both confirmations, decides when to rekey and runs every
-// timer. There is no hidden rotation policy.
+// completely or returns an error and changes nothing, but for a fault of
+// the derivation in CompleteInbandRekey after it has released the offer's
+// secrets, which withdraws the offer, and an OfferInbandRekey that fails
+// after it has reserved its attempt, as when a key cannot be drawn or the
+// signer fails, which keeps its attempt number taken. The
+// package does not order the steps: a call made before the step it depends
+// on is refused with ErrRekeyState, not queued, so the application
+// sequences each endpoint's rekey steps itself. Before another rekey
+// starts, each endpoint must authenticate a current-epoch record from its
+// peer so both receiving directions have promoted. The package defines the
+// confirmation values and the order of the steps, and sends nothing itself:
+// the application carries the handshake and both confirmations, decides
+// when to rekey and runs every timer. There is no hidden rotation policy.
+// That is a Channel, and a Driver or a Link without an in-band signer: with
+// one, a Driver starts in-band rekeys on the schedule its options state
+// ("In-band rekeys" below).
+//
+// # In-band rekeys
+//
+// An in-band rekey takes its rekey input from a fresh X25519 and
+// ML-KEM-1024 exchange in place of a handshake, so it needs no bundle and
+// spends no one-time prekey. The exchange is two messages, an InbandOffer
+// from the channel initiator and an InbandAnswer from the responder, each
+// signed with its sender's identity key and verified against the identity
+// the Channel's own handshake authenticated, never against a key the
+// message carries. From the rekey input on it is the rekey described above,
+// with the same confirmation, reply and activation. SPEC.md section 11,
+// "In-band rekey", is the definition: the two messages, the order of the
+// checks, and what a party that holds a channel's state can and cannot do.
+//
+// A Channel takes part only with a signer, ChannelOptions.Signer, an
+// ake.InbandSigner for its endpoint's identity; an *ake.Identity is one.
+// The signer signs these two messages and nothing else. Without a signer
+// the three in-band methods return an error wrapping ake.ErrUsage and the
+// Channel rekeys by handshake only; both endpoints have a signer or
+// neither. The initiator calls OfferInbandRekey and sends the offer,
+// resending the same bytes until an answer completes it; the responder
+// passes the offer to AnswerInbandRekey and sends the answer back; the
+// initiator passes the answer to CompleteInbandRekey, which returns its
+// confirmation, and the steps above follow from step 2. The responder holds
+// the result as one in-band candidate beside its handshake candidates, and
+// DiscardRekeyCandidates destroys the candidates of a responder that is
+// committed, where AbortRekey is refused. The signer is called, and the
+// peer's signature verified, without the Channel's locks, so Seal and Open
+// never wait for a signer.
+//
+// An application that makes these calls itself, without a Driver, limits
+// them itself. An offer or an answer that passes its admission tag, names
+// the right epoch and attempt and is not a repeat already answered costs a
+// signature verification, and an offer that verifies and whose public
+// values are accepted costs an encapsulation, and a signature too where
+// the next epoch was then derived into its reservation and the signer
+// returns one; one whose public values are refused has cost the
+// verification only. A party that holds the channel's state can make frames
+// that get that far. So the application keeps two limits, applies both
+// before each in-band call, and makes its in-band calls on a Channel one at
+// a time, since calls made at once would all be admitted before any had
+// failed. It keeps the times of the calls that failed with
+// ErrInbandSignature, which neither a failed admission tag nor an error of
+// its own signer matches, and while as many of them as its limit lie
+// within the last resend interval, a window that slides, it makes no
+// in-band call, so that a frame is refused before its verification. And it
+// makes no AnswerInbandRekey call while one charged with an encapsulation
+// lies within such a window. It charges a call that returns an answer that
+// is not, byte for byte, the last answer the Channel returned, one whose
+// error matches ErrInbandEncapsulated, which every error after the
+// encapsulation matches and none before it, and every abnormal exit from
+// AnswerInbandRekey, whatever recover returns. A repeat of the answered
+// offer, which anyone can send, gets the same answer and is not counted;
+// SPEC.md section 11, "What the caller bounds", says what a party that
+// repeats genuine frames can still delay. A Driver keeps both limits by
+// itself, and ExampleChannel_inbandRekey keeps them for Channels used
+// directly.
+//
+// A Driver whose Channel has a signer runs in-band rekeys by itself, and no
+// option turns them off. The channel initiator starts one when application
+// records have passed and DriverOptions.RekeyInterval is over (zero means 2
+// minutes), or as soon as RekeyAfterRecords of them have passed (zero means
+// 2^20), at a Tick or at the Receive of an application record; an idle
+// channel does not rekey. It reports DriverInbandRekeyCompleted and
+// DriverInbandRekeyAborted, neither of which asks anything of the
+// application, waits one RekeyInterval after an abort, and after three
+// aborted attempts in a row, of either kind, reports DriverRebuildRequired,
+// as it does when it has opened no record of the new epoch one RekeyTimeout
+// after it activated an in-band rekey: the peer did not follow, or none of
+// its records arrived. A Driver that a Link owns does not end at the third
+// abort: the Link seeks a new channel beside it. Read Wake once after
+// NewDriver: such a Driver has a timer from the start. The Driver type
+// says the rest, the limits on in-band work and what a slow signer costs
+// among it.
+//
+// A Link with LinkOptions.Signer gives the signer to every channel it
+// builds, reports the rekeys with LinkInbandRekeyCompleted and
+// LinkInbandRekeyAborted, and adds three things: after three aborted rekeys
+// in a row it seeks a new channel beside the one in use; it asks for a new
+// channel every LinkOptions.IdentityInterval (zero means one hour), so that
+// a handshake authenticates both identity keys anew; and it refuses to seal
+// with ErrKeyAge on a channel whose keys neither a rekey nor a new channel
+// has replaced for LinkOptions.MaxKeyAge (zero means two hours). Whether a
+// Link has a signer is part of its options digest, so two Links that differ
+// in it refuse each other's handshakes. The Link type and LinkOptions say
+// the rest.
 //
 // # Liveness after a rekey
 //
@@ -293,11 +485,11 @@
 // so it has no such test. Its cue is the initiator's retransmission, which
 // it refuses with ErrReplay or ErrTooOld once it has followed: while it
 // still keeps its own first record, either error for a record of the
-// current epoch means the initiator is still waiting, and the responder
-// answers by retransmitting its kept record unchanged, at a limited rate,
-// since both errors come from the unauthenticated header. If the
-// initiator's two epochs still differ when its timeout ends, the Channel
-// pair must be rebuilt from a fresh handshake.
+// current epoch may mean the initiator is still waiting. Both errors come
+// from the unauthenticated header, so neither proves it, and the responder
+// answers by retransmitting its kept record unchanged at most once per
+// resend interval. If the initiator's two epochs still differ when its
+// timeout ends, the Channel pair must be rebuilt from a fresh handshake.
 //
 // ErrRekeyStalled is not that check. It reports only that old-epoch records
 // were refused because the grace was used up. SPEC.md section 11, "Grace and
@@ -356,9 +548,14 @@
 // or impose application ordering. Its symmetric ratchet protects erased past
 // message keys. An explicitly coordinated rekey recovers when either the
 // carried rekey secret or the rekey input remains pseudorandom, under the
-// premises SPEC.md section 11 names, but this is not an automatic DH
-// ratchet or a general post-compromise-secure messaging protocol. The
-// default receive policy accepts authenticated records out of
+// premises SPEC.md section 11 names. Without an in-band signer this is not
+// an automatic DH ratchet, and in no case is it a per-message DH ratchet or
+// a general post-compromise-secure messaging protocol. With one, a Driver
+// or a Link runs rekeys from signed X25519 and ML-KEM-1024 exchanges on its
+// schedule while records flow, and each that completes heals the channel
+// against a party that holds its state, has neither identity key and
+// cannot use either endpoint's signer; SPEC.md section 17 states the
+// limits. The default receive policy accepts authenticated records out of
 // order within a bounded window. Its default MaxSkip is 64 even when
 // ReplayWindow is larger. After more than MaxSkip consecutive missing records
 // that direction stops: every later record is refused with ErrTooFarAhead,
@@ -392,10 +589,11 @@
 // initiator. The initiator may call NewChannel before receiving a responder
 // reply, but then the first authenticated inbound record is its key
 // confirmation: it must not release peer-dependent secrets or authority
-// before that record opens. Every rekey consumes one fresh peer OTK and
-// Session. Exchange the full confirmation and its reply, activate the
-// initiator and then the responder, and exchange a current-epoch record in
-// each direction before another rekey.
+// before that record opens. Every rekey from a handshake consumes one fresh
+// peer OTK and Session; an in-band rekey consumes neither. Exchange the full
+// confirmation and its reply, activate the initiator and then the responder,
+// and exchange a current-epoch record in each direction before another
+// rekey.
 //
 // # Operating a Link
 //
@@ -412,14 +610,16 @@
 // ake.ErrUsage. A field left out of the options is the zero identity, and
 // no Session authenticates it: a Link bound to it would ask for handshakes
 // without end and refuse the Session of each with ErrSessionBinding, after
-// the application had reserved a one-time prekey for it. The zero value is
-// the only one NewLink can tell. A key that is not zero and is wrong, one
-// that is not the application's own or not the peer's, or bytes that are
-// nobody's key, is accepted, and the Link made with it does exactly that:
-// it asks without end, refuses every Session, the peer's handshakes
-// included, and never holds a channel. An application that sees
-// ErrSessionBinding from StartChannel for a handshake it has just made
-// checks the two keys it gave NewLink.
+// the application had reserved a one-time prekey for it. With a
+// LinkOptions.Signer, NewLink also refuses, with an error matching
+// ake.ErrUsage, a Local that is not the signer's Public. Beyond these
+// checks it cannot tell a right key from a wrong one. A key that is not
+// zero and is wrong, one that is not the peer's, or, without a Signer, not
+// the application's own, or bytes that are nobody's key, is accepted, and
+// the Link made with it does exactly that: it asks without end, refuses
+// every Session, the peer's handshakes included, and never holds a channel.
+// An application that sees ErrSessionBinding from StartChannel for a
+// handshake it has just made checks the two keys it gave NewLink.
 //
 // # The two paths
 //
@@ -594,18 +794,28 @@
 // # The timer
 //
 // After every call read Wake and set one timer from it. A Link not ticked
-// yet reports the instant one nanosecond after the zero time, which has
-// passed at any time time.Now returns, so a new Link is ticked at once,
-// also by an application that sets its timer only when Wake is not zero;
-// from the first Tick on, the zero time means no timer is needed. The
-// application's own timers, for rekeys and for liveness, are separate; an
-// application with one timer sets it to the earliest of them. After a
-// pause in which frames queued up, pass the frames to Receive before
-// calling Tick. Wake also reports the time at which a handshake held for a
-// later copy is given up, so that its keys are destroyed then and not at
-// the next call made for another reason. A Link runs one call at a time.
-// When LinkOptions.Rand is set, Tick, Receive and StartChannel read it
-// while the Link's lock is held, so a reader that blocks holds up every
+// yet, with nothing left to report, reports the instant one nanosecond after
+// the zero time, which has passed at any time time.Now returns, so a new
+// Link is ticked at once, also by an application that sets its timer only
+// when Wake is not zero; from the first Tick on, the zero time means no
+// timer is needed. A Link that has events or a loss count which no output
+// has given out, as a call ended by its in-band signer's panic can leave,
+// reports, ticked or not, the latest time after the zero time that a call
+// was given, or that same instant, one nanosecond after the zero time, when
+// none was: the next Tick, due at that time, gives them out. A Link that
+// is given only times before the zero time, as a simulated clock can give,
+// asks for no handshake by itself, and once ticked reports the zero time
+// until something sets a timer, as ResetBackoff does on a Link that seeks:
+// start such a clock after the zero time. The application's own timers,
+// for rekeys and for liveness, are separate; an application with one timer
+// sets it to the earliest of them. After a pause in which frames queued up,
+// pass the frames to Receive before calling Tick. Wake also reports the
+// time at which a handshake held for a later copy is given up, so that its
+// keys are destroyed then and not at the next call made for another reason.
+// A Link runs one call at a time, except that a call which waits for its
+// in-band signer lets the others run meanwhile. When LinkOptions.Rand is
+// set, Tick, Receive and StartChannel read it while the Link's lock is
+// held, so a reader that blocks holds up every
 // call on that Link, Seal included, and a reader given to several Links is
 // read by their calls at once and must be safe for concurrent use.
 //
@@ -630,15 +840,30 @@
 // endpoint never opened; the sender is not told. Lost is a field because it
 // is a number, while the two other outcomes of a loss report, a count that
 // is not known yet and one that cannot be right, are the events
-// LinkLossUnknown and LinkLossAnomaly. Records in flight on a channel that
-// is replaced or given up open nowhere and are counted by nobody. An
-// application that needs a message to arrive acknowledges it itself and
-// tells a repeated message from a new one itself. With that in place Lost
-// is a measurement and not a mechanism. Seal returns ErrNoChannel while
-// there is no channel: keep the plaintext, bounded, and seal it after LinkUp
-// at the pace that "The two paths" asks for. A queue of plaintext is
-// memory: a restart
-// loses it. LinkOutput.Plaintext belongs to the caller.
+// LinkLossUnknown and LinkLossAnomaly. An output reports every change the
+// Link made since it made the output before, the events in order and the
+// loss counts added up, whichever call made the change; a call makes its
+// output under the Link's lock, before it returns. So a call that waited
+// for its in-band signer may report changes that other calls made
+// meanwhile, and a call whose signer panicked reports nothing: each thing
+// it changed is in the first output the Link makes after that change, so
+// the output that follows the panic can hold all of it, part of it or none
+// (LinkOutput.Events). Records in flight on a channel that is given up open
+// nowhere and are counted by nobody, and so do those on a channel that is
+// replaced, except that a Link with a Signer keeps a replaced channel, for
+// receiving only, unless its Driver cannot be used, for one RekeyTimeout
+// from the latest time after the zero time that the Link was given, or from
+// the zero time if it was given none after it: a record that arrives on it
+// in that time is handled by that channel's Driver as Driver.Receive
+// documents, and the Link passes on the plaintext and the loss reports the
+// Driver gives. A Link keeps at most eight replaced channels at a time:
+// where a ninth would be kept, the one whose time comes first is destroyed
+// (LinkReplaced). An application that needs a message to arrive acknowledges
+// it itself and tells a repeated message from a new one itself. With that in
+// place Lost is a measurement and not a mechanism. Seal returns ErrNoChannel
+// while there is no channel: keep the plaintext, bounded, and seal it after
+// LinkUp at the pace that "The two paths" asks for. A queue of plaintext is
+// memory: a restart loses it. LinkOutput.Plaintext belongs to the caller.
 //
 // # What a Link delivers
 //
@@ -812,9 +1037,14 @@
 // simply gone, or a path that is cut, shows as nothing: LinkStatus.Up stays
 // true, Seal succeeds, and the channel's responder sees no event at all,
 // while its initiator sees only LinkRekeyAborted for the rekeys it starts.
-// An application that must notice has two means. The passive one is
-// LinkOutput.Opened, set by a Receive whose frame was a record the peer
-// sealed and that opened in that call on the channel in use, whether it
+// With a Signer the initiator also sees LinkInbandRekeyAborted for the
+// in-band rekeys its traffic makes due, the third rekey that aborts in a
+// row has the Link ask for a new channel, and Seal returns ErrKeyAge at
+// either end from the first call given a time at which the keys are as old
+// as that end's MaxKeyAge. An application that
+// must notice has two means. The passive one is LinkOutput.Opened, set by
+// a Receive whose frame was a record the peer sealed and that opened in
+// that call on the channel in use, whether it
 // carried data or not: note when it was last set. A record that did not
 // open does not set it, and that includes every replay, so a frame the
 // peer sends again shows nothing. The active one is Probe, for when that
@@ -1119,11 +1349,12 @@
 // ends in LinkRekeyCompleted, LinkRekeyAborted, LinkReplaced or LinkDown. A
 // Link applies no backoff to rekeys, as it does to requests for a new
 // channel: after LinkRekeyAborted the application waits before it tries
-// again, and longer after each abort in a row. LinkRekeyAborted is reported
-// to the call that caused it, which is normally the Tick of the goroutine
-// that runs the timer, since a rekey aborts when its timeout passes, and
-// LinkStatus keeps no count of aborts. A rekey schedule that runs on
-// another goroutine is therefore fed the event from the one that ticks:
+// again, and longer after each abort in a row. LinkRekeyAborted is in the
+// first output the Link makes after the abort, which is normally that of
+// the Tick of the goroutine that runs the timer, since a rekey aborts when
+// its timeout passes, and LinkStatus keeps no count of aborts. A rekey
+// schedule that runs on another goroutine is therefore fed the event from
+// the goroutine whose call was given it, normally the one that ticks:
 // one that decides from LinkStatus alone sees Rekeying end and starts the
 // next rekey at once after every abort. A Seal error matching ErrExhausted
 // can mean that the epoch's sequence numbers ran out or that this channel
@@ -1131,14 +1362,36 @@
 // replaces the channel in either case. Rekey can restore sending when only
 // the epoch's sequence numbers ran out and this endpoint is the initiator.
 //
+// A Link with a Signer also has its channel rekey in-band by itself while
+// it carries application records, with no handshake and no call of the
+// application's ("In-band rekeys" above). LinkInbandRekeyCompleted and
+// LinkInbandRekeyAborted report those rekeys and ask for nothing. Such a
+// Link takes three decisions the application would otherwise take. After
+// the third rekey in a row that aborts, of either kind, it seeks a new
+// channel beside the one in use and raises NeedHandshake; the channel in
+// use stays up. The endpoint with the lower identity key asks for a new
+// channel in the same way one IdentityInterval after it adopted the
+// channel, and the other one and a quarter IdentityInterval after its own
+// adoption, where the channel has not been replaced by then and nothing is
+// under way toward a new one. And from the first call that is given a time
+// at which the keys of the channel are as old as MaxKeyAge, Seal, which is
+// given none, returns ErrKeyAge and the Link asks for a new channel until a
+// rekey completes or a channel is adopted: keep the plaintext, as for
+// ErrNoChannel. Each of these requests is answered like
+// any other NeedHandshake, and the handshake that answers it spends one
+// one-time prekey of the peer. A rekey that the application starts with
+// StartRekey goes on working beside the in-band ones, and withdraws an
+// in-band attempt that has not activated.
+//
 // # One-time prekeys
 //
 // Every handshake toward an endpoint spends one of its one-time prekeys,
 // whether the handshake leads anywhere or not, and one that was reserved
 // from a directory and never used is not given back. An endpoint is the
 // target of: each new-channel handshake its peer starts, which is one per
-// channel plus one for each attempt that failed; each rekey of a channel it
-// is the responder of; and each ake.Envelope sent to it. It cannot know in
+// channel plus one for each attempt that failed; each rekey from a
+// handshake of a channel it is the responder of, while an in-band rekey
+// spends none; and each ake.Envelope sent to it. It cannot know in
 // advance which channels it will be the responder of, and it can be the
 // responder of every one. A stock that is safe for an endpoint
 // with N peers, between two replenishments, is therefore
@@ -1158,16 +1411,31 @@
 // quarter of a rekey timeout from its peer, which bounds what a peer
 // holding the keys can spend but is far above what an honest one does.
 // Where one stock serves several peers, the directory that hands prekeys
-// out limits each requester.
+// out limits each requester. The rekeys of the formula are those from
+// handshakes. A Link with a Signer adds new-channel handshakes of its own
+// to the attempts: about one for each channel every IdentityInterval, and
+// those of each seek it begins after three aborted rekeys in a row or when
+// the keys of its channel reach MaxKeyAge ("Rekeys" above). Such a seek
+// spends what any seek does: one or two when things work, and more while
+// they do not, as above. A seek that only the key age began ends when a
+// rekey completes, unless the rekey completes in a call given a time older
+// than the latest one the Link has been given and its new keys are
+// MaxKeyAge old already at that latest time, in which case the seek goes on
+// and Seal returns ErrKeyAge. Such a seek may end having spent none.
 //
-// The rekey period decides the stock more than anything else. An endpoint
-// with 64 one-time prekeys that is the responder of three channels, each
-// rekeyed every 45 seconds, has none left after 16 minutes. From then on
-// its peers find no prekey to reserve and start no rekey, and no Link
-// raises an event, because a Link learns of a rekey only when StartRekey is
-// called: the channels stay up on the keys they have. Size the stock, and
-// how often prekey.Manager.PrepareReplenishment adds to it, to the rekeys
-// plus the new channels of that formula, and watch the stock itself.
+// Without a Signer the rekey period decides the stock more than anything
+// else. An endpoint with 64 one-time prekeys that is the responder of
+// three channels, each rekeyed every 45 seconds, has none left after 16
+// minutes. From then on its peers find no prekey to reserve and start no
+// rekey, and no Link without a Signer raises an event, because such a
+// Link learns of a rekey only when StartRekey is called: the channels stay
+// up on the keys they have. A Link with a Signer goes on rekeying in-band,
+// which spends no prekey, and raises no event for the stock either: the
+// new channels it asks for find none, it goes on asking on its backoff,
+// and where no rekey completes for MaxKeyAge, nor a channel is adopted,
+// its Seal refuses with ErrKeyAge. Size the stock, and how often
+// prekey.Manager.PrepareReplenishment adds to it, to the rekeys plus the
+// new channels of that formula, and watch the stock itself.
 //
 // Verify the peer's bundle, with Bundle.Verify against the identity key the
 // Link is for, before reserving one of its one-time prekeys. A one-time
@@ -1368,38 +1636,41 @@
 // more after the earlier hint meets no such wait.
 //
 // LinkDown and LinkReplaced at a rate above that of restarts mean a path
-// that loses or delays more than the two durations allow. LinkStalled is
-// raised for every probe that fails, also while the Link already seeks, so
-// several in a row on one channel are one outage and not several. The Link
-// keeps that channel, and may stop seeking by itself: when a later probe
-// passes it raises LinkRecovered, and LinkStatus.Seeking is false again.
-// Treat the time from the first LinkStalled to the LinkRecovered,
-// LinkReplaced or LinkDown that follows as one outage of the path: what
-// was sealed in it may have opened nowhere. After LinkRecovered send again,
-// as the same frames, what the peer has not acknowledged, and seal what was
-// kept unsealed through the outage ("Holding on a stall") at the pace that
-// "The two paths" asks for; after LinkReplaced seal it all again on the new
-// channel (see "What starts the numbering over"). LinkRecovered often,
-// with no restart behind it, means
-// the path loses more than a probe's tries allow. A Link that seeks
-// because the application called Rebuild does not stop that way and raises
-// no LinkRecovered. If the application cannot start a handshake, the Link
-// goes on asking with NeedHandshake, on its backoff, and each
-// CannotInitiate goes on producing a hint, until a handshake succeeds; the
-// channel stays in use meanwhile. Two endpoints in that position that have
-// both used three eighths of MaxSkip on echoes nobody answered wait for
-// each other: each probes again only after a record of the other's opens,
-// and a Link seals nothing by itself there. LinkStatus.Seeking then stays
-// true at both, with Probe refused with ErrProbeSpent, for as long as both
-// applications are silent. An application with nothing to say seals one
-// record, of any content, to end that: the peer probes on it, and its echo
-// is the record this endpoint was waiting for. LinkRekeyAborted several
-// times in a row means the peer or the handshake path is not answering.
-// LinkStatus.Rekeying that stays true on the endpoint that did not start
-// the channel is not a
-// fault: a rekey its initiator gave up, whose handshake arrived late, leaves
-// the responder committed until the next rekey replaces that commitment,
-// and the channel works meanwhile.
+// that loses or delays more than the two durations allow. With a Signer,
+// count apart the LinkReplaced of a channel adopted on an identity check's
+// request, which says nothing about the path: a check begins one seek, the
+// channel is replaced when a handshake for it is adopted, and the next
+// check is counted from that adoption. LinkStalled is raised for every
+// probe that fails, also while the Link already seeks, so several in a row
+// on one channel are one outage and not several. The Link keeps that
+// channel, and may stop seeking by itself: when a later probe passes it
+// raises LinkRecovered, and LinkStatus.Seeking is false again. Treat the
+// time from the first LinkStalled to the LinkRecovered, LinkReplaced or
+// LinkDown that follows as one outage of the path: what was sealed in it
+// may have opened nowhere. After LinkRecovered send again, as the same
+// frames, what the peer has not acknowledged, and seal what was kept
+// unsealed through the outage ("Holding on a stall") at the pace that "The
+// two paths" asks for; after LinkReplaced seal it all again on the new
+// channel (see "What starts the numbering over"). LinkRecovered often, with
+// no restart behind it, means the path loses more than a probe's tries
+// allow. A Link that seeks because the application called Rebuild does not
+// stop that way and raises no LinkRecovered. If the application cannot
+// start a handshake, the Link goes on asking with NeedHandshake, on its
+// backoff, and each CannotInitiate goes on producing a hint, until a
+// handshake succeeds; the channel stays in use meanwhile. Two endpoints in
+// that position that have both used three eighths of MaxSkip on echoes
+// nobody answered wait for each other: each probes again only after a
+// record of the other's opens, and a Link seals nothing by itself there.
+// LinkStatus.Seeking then stays true at both, with Probe refused with
+// ErrProbeSpent, for as long as both applications are silent. An
+// application with nothing to say seals one record, of any content, to end
+// that: the peer probes on it, and its echo is the record this endpoint
+// was waiting for. LinkRekeyAborted several times in a row means the peer
+// or the handshake path is not answering. LinkStatus.Rekeying that stays
+// true on the endpoint that did not start the channel is not a fault: a
+// rekey its initiator gave up, whose handshake arrived late, leaves the
+// responder committed until the next rekey replaces that commitment, and
+// the channel works meanwhile.
 //
 // LinkLossUnknown means this endpoint followed a rekey and the peer's count
 // has not arrived within one RekeyTimeout: application records of the
@@ -1429,7 +1700,11 @@
 //
 // Both endpoints of a pair run the same options, checked by a digest in
 // every handshake, and the same level of this package. There is no
-// negotiation: changing either is done at both ends together.
+// negotiation: changing the level, or an option the digest covers, is done
+// at both ends together. The digest covers what LinkOptions.Digest names,
+// whether the Link has a Signer among it; DriverOptions.RekeyInterval,
+// DriverOptions.RekeyAfterRecords, LinkOptions.IdentityInterval and
+// LinkOptions.MaxKeyAge are each endpoint's own and may differ.
 //
 // # Errors
 //
@@ -1468,18 +1743,33 @@
 // its Session. ErrRekeyCommitted, which matches ErrRekeyState, refuses
 // AbortRekey on a responder that has answered the initiator: keep waiting for
 // the initiator's first staged-epoch record or for the confirmation of its
-// next attempt. ErrExhausted from StageRekey or AddRekeyCandidate means the
-// epoch numbers, or on the initiator the attempt numbers, are used up and the
-// pair must be rebuilt. ErrSessionBinding means the fresh Session belongs to
-// another channel and was not consumed, and ake.ErrSessionClosed that it was
-// already closed or consumed. An error wrapping ake.ErrUsage from a rekey
-// call means it was made on the wrong role's Channel, with a nil Session, or
-// on a nil Channel. Rebuild the pair only when the liveness check above
-// fails: ReceiveEpoch still differs from Epoch when the application's timeout
-// after ActivateRekey ends. ErrClosed requires a fresh Channel. A nil
-// *Channel is caller misuse and returns an error wrapping ake.ErrUsage from
-// every method with an error result; a Channel that NewChannel did not return
-// reports ErrClosed.
+// next attempt. ErrExhausted from StageRekey, AddRekeyCandidate or
+// OfferInbandRekey means the epoch numbers, or on the initiator the attempt
+// numbers, are used up and the pair must be rebuilt. ErrSessionBinding means
+// the fresh Session belongs to another channel and was not consumed, and
+// ake.ErrSessionClosed that it was already closed or consumed. An error
+// wrapping ake.ErrUsage from a rekey call means it was made on the wrong
+// role's Channel, with a nil Session, or on a nil Channel, and from an in-band
+// call also that the Channel has no signer, that ctx is nil, or that the
+// endpoint's own signer returned a signature of the wrong length. The error of
+// an in-band call whose signer failed also matches whatever the signer's error
+// matches but ErrInbandSignature and ErrInbandEncapsulated, which only the
+// Channel decides, and equals no sentinel: OfferInbandRekey returns its own
+// ErrExhausted, ErrClosed and ErrRekeyState unwrapped, so compare its error
+// with == to tell those from the signer's. ErrInbandSignature, which matches
+// ErrAuthentication, from AnswerInbandRekey or CompleteInbandRekey means an
+// offer or an answer passed its admission tag and its signature is not the
+// peer's: drop it, and without a Driver count the call toward the limit on
+// failed verifications ("In-band rekeys"). An error from AnswerInbandRekey that
+// matches ErrInbandEncapsulated, which is never returned by itself, means the
+// call cost an encapsulation before it failed: drop the offer, and without a
+// Driver count the call toward the limit on answers. Neither is a reason to
+// abort. Rebuild the pair only when the liveness check above fails:
+// ReceiveEpoch still differs from Epoch when the application's timeout after
+// ActivateRekey ends. ErrClosed requires a fresh Channel. A nil *Channel is
+// caller misuse and returns an error wrapping ake.ErrUsage from every method
+// with an error result; a Channel that NewChannel did not return reports
+// ErrClosed.
 //
 // Driver errors: a Driver call returns an error only when the Driver cannot
 // be used or was misused. ErrRebuildRequired means the pair cannot continue:
@@ -1497,17 +1787,25 @@
 // their meaning; ErrDriverRecord means a record that authenticated but is
 // not a Driver record, which points at a peer that does not use a Driver or
 // uses a later one; ErrMalformed also covers an empty frame, an unknown
-// frame kind and a badly formed control frame; and ErrRekeyConfirmation
-// means a confirmation or reply that can never apply. An error matching
-// ErrEpoch for a record that arrives after a rekey means it was sealed on
-// the old epoch and will never open: seal its plaintext again if it matters.
-// A Driver has done everything that Dropped could call for by the time
-// Receive returns, including answering a retransmission, so none of these
-// asks the application for more than dropping the frame. A nil Dropped does
-// not mean that the peer was heard: an unsealed control frame is accepted
-// with Dropped nil, and anyone on the path can send one. Opened is the
-// field that shows a record of the peer's: it is set when the frame was a
-// record that authenticated, whether it carried application data
+// frame kind, a badly formed control frame, and, on a Driver that runs
+// in-band rekeys, an in-band frame of the wrong length or sent to the role
+// that sends it; ErrRekeyConfirmation means a confirmation or reply that
+// can never apply; and an in-band frame that is refused otherwise is
+// reported with the error of AnswerInbandRekey or CompleteInbandRekey, or
+// with one matching ErrRekeyState where the limits on in-band work, or
+// another in-band message being signed or verified, held it back
+// unverified, and where the responder withholds its answer: one it made
+// after its step's rekey timeout, which it does not send, and that answer
+// again for a repeat of the offer while its candidate lasts. An error
+// matching ErrEpoch for a record that arrives after a rekey means it was
+// sealed on the old epoch and will never open: seal its plaintext again if
+// it matters. A Driver has done everything that Dropped could call for by
+// the time Receive returns, including answering a retransmission, so none
+// of these asks the application for more than dropping the frame. A nil
+// Dropped does not mean that the peer was heard: an unsealed control frame
+// is accepted with Dropped nil, and anyone on the path can send one. Opened
+// is the field that shows a record of the peer's: it is set when the frame
+// was a record that authenticated, whether it carried application data
 // (Delivered), nothing for the application, or content that was then
 // ignored and reported in Dropped. On a Link it is set only for a record on
 // the channel in use.
@@ -1515,8 +1813,12 @@
 // Link errors: a Link call likewise returns an error only for a Link that
 // cannot be used (ErrClosed, or ake.ErrUsage for a nil one) or for a step it
 // refuses. ErrLinkState, which ErrAttemptPending, ErrNotSeeking,
-// ErrStartEarly, ErrNotAdmitted, ErrProbeLimited, ErrProbeSpent and
-// ErrTagInUse match, means not now; test for the specific one first.
+// ErrStartEarly, ErrNotAdmitted, ErrProbeLimited, ErrProbeSpent,
+// ErrTagInUse and ErrKeyAge match, means not now; test for the specific one
+// first. ErrKeyAge from Seal or SealNumbered, on a Link with a Signer,
+// means the keys of the channel have reached MaxKeyAge and nothing was
+// sealed: keep the plaintext, as for ErrNoChannel, and seal it after
+// LinkReplaced, LinkUp, LinkRekeyCompleted or LinkInbandRekeyCompleted.
 // SealPurpose's refusal of a rekey record on a channel the peer started
 // matches ErrLinkState too: the channel was replaced since the application
 // read Initiator in LinkStatus, and the next rekey waits for a channel that
@@ -1553,10 +1855,11 @@
 // pair that cannot continue into a LinkDown event and a new channel.
 //
 // Later versions may add errors, LinkEvent and DriverEvent values and
-// reasons in Dropped. Test an error with errors.Is and give every switch
-// over errors or events a default case; treat an event this version does
-// not name as informational, and a Dropped reason it does not name as a
-// frame to drop.
+// reasons in Dropped. Test an error with errors.Is, except
+// OfferInbandRekey's own ErrExhausted, ErrClosed and ErrRekeyState, which
+// take == (see above), and give every switch over errors or events a
+// default case; treat an event this version does not name as informational,
+// and a Dropped reason it does not name as a frame to drop.
 //
 // # Roles, IVs and labels
 //
@@ -1608,7 +1911,14 @@
 // under an all-zero public key, and repeat the last derivations under a
 // public zero root through the caller frames that handled the secret. These
 // overwrites change no protocol output. They are measured best-effort
-// erasure, not a guarantee made by the Go language or compiler.
+// erasure, not a guarantee made by the Go language or compiler. The zero
+// salt is that of the derivations from a root. One derivation has another:
+// the rekey input of an in-band rekey is HKDF-SHA384 of the exchange's two
+// shared secrets under the hash of the exchange, which is public, as its
+// salt. It runs in stack arrays that the package clears and is repeated
+// with public zero inputs in the same frame. The tag of an in-band message
+// is computed in the same way, under the epoch's admission key and then
+// under a public zero key.
 //
 // The checked-in optimized-build stack tests search after NewChannel, every
 // rekey step, and the Link handshake paths for the complete record root,
@@ -1627,20 +1937,24 @@
 // package cannot reach or clear until the runtime reclaims them. The
 // package's expansions, of the chain keys, the first rekey secret, the
 // rekey confirmations and the root of a Link's channel, use the stack-only
-// HKDF-SHA384 operations described above. The rekey combiner's HMACs, under
-// the carried rekey secret, the rekey input and the key they combine into,
-// are also the package's own and clear their pads, as the ratchet's do. It
-// also runs two HMACs under its public context, whose outputs it clears and
-// which change nothing it derives: one with a field, after the share under
-// the rekey input, and one with a label alone, after the next rekey secret.
-// The first runs through the stack frames of the four HMACs with a field
-// and the second through those of the two under the combined key, and each
-// overwrites what SHA-384 left there. The epoch-0 root, each rekey input,
-// the secret a Link's channel root is derived from and a Link's refusal key
-// are exports of ake Sessions, which package ake computes with its own
-// HKDF-SHA384 (SPEC.md section 9). A key the documentation calls erased is
-// erased in the package's own memory; the AES schedules named here stay
-// until the runtime reclaims them. SPEC.md section 17 says what that leaves.
+// HKDF-SHA384 operations described above. So do those of the admission key
+// of each epoch and of the channel instance identifier, which the in-band
+// rekey uses. The rekey combiner's HMACs, under the carried rekey secret,
+// the rekey input and the key they combine into, are also the package's own
+// and clear their pads, as the ratchet's do. It also runs two HMACs under
+// its public context, whose outputs it clears and which change nothing it
+// derives: one with a field, after the share under the rekey input, and one
+// with a label alone, after the next rekey secret. The first runs through
+// the stack frames of the four HMACs with a field and the second through
+// those of the two under the combined key, and each overwrites what SHA-384
+// left there. The epoch-0 root, the rekey input of each rekey from a
+// handshake, the secret a Link's channel root is derived from and a Link's
+// refusal key are exports of ake Sessions, which package ake computes with
+// its own HKDF-SHA384 (SPEC.md section 9); the rekey input of an in-band
+// rekey is this package's HKDF-SHA384 of its exchange, described above. A
+// key the documentation calls erased is erased in the package's own memory;
+// the AES schedules named here stay until the runtime reclaims them.
+// SPEC.md section 17 says what that leaves.
 //
 // NewChannel, StageRekey and AddRekeyCandidate consume their ake Session on
 // success. Deriving two record states from one Session would restart the

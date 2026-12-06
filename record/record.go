@@ -76,6 +76,17 @@ const (
 	rekeyRSLabel      = "ake-record-rekey-rs-v1"
 	rekeySXLabel      = "ake-record-rekey-sx-v1"
 
+	// The labels of the in-band rekey: the admission key of an epoch, the
+	// tags of an offer and of an answer under it, the hash of the exchange,
+	// the rekey input that the exchange gives, and the channel instance
+	// identifier that the signatures and the hash bind.
+	inbandAdmitLabel      = "ake-record-inband-admit-v1"
+	inbandOfferLabel      = "ake-record-inband-offer-v1"
+	inbandAnswerLabel     = "ake-record-inband-answer-v1"
+	inbandTranscriptLabel = "ake-record-inband-transcript-v1"
+	inbandInputLabel      = "ake-record-inband-rekey-input-v1"
+	channelInstanceLabel  = "ake-record-channel-instance-v1"
+
 	// maxRekeyCandidates bounds the handshakes a responder keeps staged while
 	// no confirmation has named them.
 	maxRekeyCandidates = 4
@@ -124,15 +135,22 @@ var (
 	// ErrMalformed reports input that cannot be decoded. From Open it is a
 	// record that is too short, exceeds GCM's record limit, or has an unknown
 	// version, decided before authentication: drop the record. From
-	// UnmarshalRekeyConfirmation it is a
-	// value of the wrong length; see that function for its handling.
+	// UnmarshalRekeyConfirmation it is a value of the wrong length; see
+	// that function for its handling. From
+	// UnmarshalInbandOffer and UnmarshalInbandAnswer it is a value of the
+	// wrong length: drop it.
 	ErrMalformed = errors.New("ake/record: malformed encoding")
 	// ErrAuthentication reports a record that failed AES-GCM authentication.
 	// The authenticated receive position and replay state are unchanged, but
 	// chain keys derived to reach the record's sequence number may be kept in
-	// the bounded derived-ahead cache. Drop the record. This is a different
-	// value from ake.ErrAuthentication, which reports a failed handshake;
-	// errors.Is does not match one against the other.
+	// the bounded derived-ahead cache. Drop the record. From
+	// AnswerInbandRekey and CompleteInbandRekey it reports an offer or an
+	// answer whose admission tag, or whose signature by the peer's identity,
+	// did not verify; nothing changed, and the value is dropped. The error
+	// for the signature is ErrInbandSignature, which matches this one, and
+	// the error for the tag does not match ErrInbandSignature. This is a
+	// different value from ake.ErrAuthentication, which reports a failed
+	// handshake; errors.Is does not match one against the other.
 	ErrAuthentication = errors.New("ake/record: authentication failed")
 	// ErrReplay reports a record whose sequence number was already accepted
 	// (or, with StrictOrder, is below the next expected one). Like ErrEpoch
@@ -173,10 +191,11 @@ var (
 	// stopped direction, and the Channel pair is rebuilt.
 	ErrTooFarAhead = errors.New("ake/record: record is too far ahead")
 	// ErrExhausted reports that a counter reached its limit. From Channel.Seal,
-	// StageRekey or AddRekeyCandidate it reflects local state: the send
-	// sequence, the epoch counter or the initiator's rekey attempt counter is
-	// used up, so rekey or, for the epoch and the attempt counter, rebuild the
-	// Channel pair from a fresh handshake. From Open it reflects only the
+	// StageRekey, AddRekeyCandidate, OfferInbandRekey or AnswerInbandRekey it
+	// reflects local state: the send sequence, the epoch counter or the
+	// initiator's rekey attempt counter is used up, so rekey or, for the
+	// epoch and the attempt counter, rebuild the Channel pair from a fresh
+	// handshake. From Open it reflects only the
 	// unauthenticated header's sequence number: drop the record, and never
 	// rekey because of it alone.
 	// A Driver's Seal, or a Receive with Opened true, can report a lifetime
@@ -203,26 +222,30 @@ var (
 	// the one that follows the responder's receiving epoch, or the responder
 	// is committed and the confirmation, other than the one it committed to,
 	// has an attempt number not higher than the committed one. (The one it
-	// committed to returns the same reply again.) The call changes no state.
-	// Drop the value; it is never a reason to abort.
-	// An initiator that never receives a matching reply aborts on its own
-	// timeout.
+	// committed to returns the same reply again.) From AnswerInbandRekey and
+	// CompleteInbandRekey an offer or an answer names an epoch or an attempt
+	// it can never apply to. The call changes no state. Drop the value; it
+	// is never a reason to abort. An initiator that never receives a
+	// matching reply aborts on its own timeout.
 	ErrRekeyConfirmation = errors.New("ake/record: rekey confirmation mismatch")
-	// ErrRekeyState reports a rekey call that the current transition state does
-	// not allow: StageRekey while a transition is staged; StageRekey or
-	// AddRekeyCandidate while the previous transition has not completed in
-	// both directions; VerifyRekeyConfirmation with nothing staged; ActivateRekey
-	// with nothing staged, on the initiator before a successful
-	// VerifyRekeyConfirmation, or on the responder before a staged-epoch
-	// record authenticated; AbortRekey with nothing staged or, on the
-	// initiator, after it activated. The call changes no state, and the
-	// Channel stays usable. Wait for the step that is missing, or finish the
-	// transition in progress. ErrRekeyCommitted and ErrRekeyUnmatched also
-	// match it. A StageRekey or AddRekeyCandidate refused with ErrRekeyState
-	// does not consume its Session.
+	// ErrRekeyState reports a rekey call that the current transition state
+	// does not allow: StageRekey while a transition is staged; StageRekey
+	// or AddRekeyCandidate while the previous transition has not completed
+	// in both directions; VerifyRekeyConfirmation with nothing staged;
+	// ActivateRekey with nothing staged, on the initiator before a
+	// successful VerifyRekeyConfirmation, or on the responder before a
+	// staged-epoch record authenticated; AbortRekey with nothing staged or,
+	// on the initiator, after it activated; OfferInbandRekey,
+	// AnswerInbandRekey and CompleteInbandRekey where their documentation
+	// says. The call changes no state, and the Channel stays usable. Wait
+	// for the step that is missing, or finish the transition in progress.
+	// ErrRekeyCommitted and ErrRekeyUnmatched also match it. A StageRekey
+	// or AddRekeyCandidate refused with ErrRekeyState does not consume its
+	// Session.
 	ErrRekeyState = errors.New("ake/record: invalid rekey state")
 	// ErrRekeyUnmatched reports a confirmation for the next epoch that
-	// AcceptRekeyConfirmation could not match to any staged handshake. Two
+	// AcceptRekeyConfirmation could not match to any candidate, a staged
+	// handshake or the in-band candidate at its attempt number. Two
 	// cases look the same to the responder, because it cannot check the tag
 	// without the handshake the confirmation belongs to: the confirmation
 	// arrived before its handshake, or in effect it will never match (it was
@@ -288,6 +311,18 @@ type ChannelOptions struct {
 	MaxSkip      uint
 	RekeyGrace   uint
 	StrictOrder  bool
+
+	// Signer signs this endpoint's messages of an in-band rekey
+	// (OfferInbandRekey, AnswerInbandRekey) with its identity key. NewChannel
+	// refuses, with an error wrapping ake.ErrUsage and without consuming the
+	// Session, a signer whose Public is not the identity the Session
+	// authenticated for this endpoint, and verifies the peer's in-band
+	// messages against the identity the Session authenticated for the peer.
+	// Nil means no in-band rekey: the three in-band methods return an error
+	// wrapping ake.ErrUsage, and the Channel rekeys by handshake only. A
+	// Link gives its channels LinkOptions.Signer, and NewLink refuses
+	// options that set this field.
+	Signer ake.InbandSigner
 }
 
 // defaults returns the replay window, the maximum skip and the rekey grace
@@ -403,17 +438,19 @@ func UnmarshalRekeyConfirmation(data []byte) (RekeyConfirmation, error) {
 // chains. The responder cannot compute the tag it expects before a
 // confirmation tells it the attempt number, so the root stays until the
 // candidate is committed, when the expected confirmation and the reply have
-// been computed and stored, or destroyed. Beyond the chains kept beside it,
-// the root yields the confirmation tags of that epoch for any attempt number
-// and either direction. A candidate is therefore as sensitive as a staged
-// transition. None of its keys has sealed a record: they do so only after
-// the responder has committed to this handshake and erased the root.
+// been computed and stored, or destroyed. Beyond the chains and the
+// admission key kept beside it, the root yields the confirmation tags of
+// that epoch for any attempt number and either direction. A candidate is
+// therefore as sensitive as a staged transition. None of its keys has
+// sealed a record: they do so only after the responder has committed to
+// this handshake and erased the root.
 type rekeyCandidate struct {
 	epoch       uint32
 	root        [32]byte
 	send        [32]byte
 	receive     [32]byte
 	rekeySecret [32]byte
+	admitKey    [32]byte
 }
 
 func (r *rekeyCandidate) destroy() {
@@ -421,6 +458,7 @@ func (r *rekeyCandidate) destroy() {
 	clear(r.send[:])
 	clear(r.receive[:])
 	clear(r.rekeySecret[:])
+	clear(r.admitKey[:])
 	r.epoch = 0
 }
 
@@ -455,11 +493,12 @@ type receiveState struct {
 
 // channelKeys is every secret of a Channel that is not behind a pointer of
 // its own (pendingRecv and the candidates are): the chains of both
-// directions, the sending chain of a pending transition, the rekey secrets
-// and the session binding. A Channel holds them behind one pointer, so
-// that fmt, which prints the fields of a Channel it reaches through a field
-// that is not exported without calling its Format, prints an address in
-// their place. Zero scrubs them through that pointer, which stays.
+// directions, the sending chain of a pending transition, the rekey secrets,
+// the admission keys and the session binding. A Channel holds them behind
+// one pointer, so that fmt, which prints the fields of a Channel it reaches
+// through a field that is not exported without calling its Format, prints
+// an address in their place. Zero scrubs them through that pointer, which
+// stays.
 type channelKeys struct {
 	// Guarded by sendMu.
 	sendChain   [32]byte
@@ -474,6 +513,14 @@ type channelKeys struct {
 	// after a later Channel compromise.
 	rekeySecret        [32]byte
 	pendingRekeySecret [32]byte
+	// Guarded by rekeyMu. admitKey is the admission key of the current epoch,
+	// which authenticates the frames of an in-band rekey out of it, and
+	// pendingAdmitKey that of the pending transition's epoch. Each lives and
+	// is erased with the rekey secret beside it: pendingAdmitKey holds a key
+	// while pendingRekeyLive is set, and becomes admitKey when the first
+	// local direction enters that epoch.
+	admitKey        [32]byte
+	pendingAdmitKey [32]byte
 
 	// Set by newFromRoot, and read and cleared holding sendMu and recvMu.
 	binding ake.SessionBinding
@@ -488,15 +535,34 @@ type channelKeys struct {
 // run at any time: operations already holding a direction lock complete
 // before its keys are scrubbed, and later operations return ErrClosed.
 //
-// Each rekey call (StageRekey, AddRekeyCandidate, AcceptRekeyConfirmation,
-// VerifyRekeyConfirmation, ActivateRekey, AbortRekey) is atomic with respect
-// to all other calls: it takes effect completely or returns an error and
-// changes nothing. When the same once-only step is called from several
-// goroutines, one call performs it and the others get the documented refusal
-// for a step already taken, such as ErrRekeyState. The package does not order
-// the steps of the procedure for the application: a call made before the
-// step it depends on is refused, not queued, so the application sequences
-// each endpoint's rekey steps itself.
+// Each rekey call of a handshake's procedure (StageRekey, AddRekeyCandidate,
+// AcceptRekeyConfirmation, VerifyRekeyConfirmation, ActivateRekey,
+// AbortRekey) and DiscardRekeyCandidates is atomic with respect to all
+// other calls: it takes effect completely or returns an error and changes
+// nothing. The three in-band calls (OfferInbandRekey, AnswerInbandRekey,
+// CompleteInbandRekey) are not one step: each signs or verifies without
+// holding the Channel's locks, so that Seal and Open never wait for a
+// signer. CompleteInbandRekey makes its change in one step after that
+// work. OfferInbandRekey and AnswerInbandRekey make theirs in two steps
+// around it, a reservation and an installation, each of which is atomic.
+// Another call can see the reservation before the call returns: the
+// attempt an OfferInbandRekey has reserved is the outstanding offer, which
+// AbortRekey withdraws and a second OfferInbandRekey is refused for, and
+// the offer an AnswerInbandRekey has reserved holds other offers back. Each
+// call checks the state again before it installs, and one that fails, or
+// whose reservation was withdrawn meanwhile, installs nothing and leaves no
+// key. Two things are left of a failed call all the same. An
+// OfferInbandRekey that fails once its attempt is reserved, at the draw of
+// its keys, at its signer or by a withdrawal, has used up its attempt
+// number. And a fault of the derivation in CompleteInbandRekey after it has
+// released the offer's secrets, which a valid answer does not cause, leaves
+// the offer withdrawn, as its documentation says. When the same once-only
+// step is called from several goroutines, one call performs it and the
+// others get the documented refusal for a step already taken, such as
+// ErrRekeyState. The package does not order the steps of the procedure for
+// the application: a call made before the step it depends on is refused,
+// not queued, so the application sequences each endpoint's rekey steps
+// itself.
 //
 // Channel must not be copied. A copy, which go vet's copylocks check
 // reports, is another handle on the same state: Zero through either closes
@@ -548,6 +614,12 @@ type channelState struct {
 
 	role ake.SessionRole
 
+	// instanceID is the channel instance identifier, which newFromRoot
+	// derives from the channel's epoch-0 root and nothing changes until Zero
+	// clears it. It is public, and is kept here rather than among the keys;
+	// like the binding, it is read and cleared holding sendMu and recvMu.
+	instanceID [32]byte
+
 	// The pending transition (pendingSend, pendingRecv and pendingRekeySecret)
 	// is the initiator's staged attempt or the responder's committed one; a
 	// responder's uncommitted handshakes live in candidates only.
@@ -562,19 +634,40 @@ type channelState struct {
 	// both are set together with peerConfirmationVerified when
 	// AcceptRekeyConfirmation commits. They end with the local ActivateRekey,
 	// an abort, or, on the responder, a superseding confirmation.
+	// peerConfirmationInband says, on the responder, that the candidate it
+	// committed to was its in-band candidate, and not a handshake's.
 	peerConfirmation         RekeyConfirmation
 	localConfirmation        RekeyConfirmation
 	peerConfirmationLive     bool
 	peerConfirmationVerified bool
+	peerConfirmationInband   bool
 	// attempt numbers the initiator's rekey attempts: it counts the
-	// successful StageRekey calls of this Channel and is never reset, so a
-	// later attempt always carries a higher number.
+	// successful StageRekey calls of this Channel and the attempts its
+	// OfferInbandRekey calls reserved, and is never reset, so a later
+	// attempt always carries a higher number.
 	attempt uint32
 	// candidates holds, on the responder, the handshakes staged for the next
 	// epoch that it has not committed to, oldest first and at most
 	// maxRekeyCandidates. They exist only while both local directions are on
 	// the same epoch.
 	candidates []*rekeyCandidate
+	// inband is, on the responder, the next epoch its latest in-band answer
+	// derived, held beside the candidates and under the same rules, or nil.
+	// answering is, on the responder, the candidate of the one answer it is
+	// making without the locks, from the reservation of its offer until it
+	// becomes inband, or nil; it is destroyed with the candidates. offer is,
+	// on the initiator, its outstanding in-band offer, or one it is signing,
+	// or nil; it never coexists with a pending transition.
+	inband    *inbandCandidate
+	answering *inbandCandidate
+	offer     *outstandingOffer
+
+	// signing is this endpoint's in-band signer and the peer's identity key,
+	// or nil for a Channel without a signer. The constructor sets it before
+	// the Channel is returned and nothing changes it, so it is read without
+	// a lock. It is not among the keys: a copy of the Channel's state holds
+	// no signer.
+	signing *inbandSigning
 }
 
 // NewChannel consumes an authenticated Session to derive one process-lifetime
@@ -597,9 +690,10 @@ type channelState struct {
 // responder draws for each handshake it answers (see Link); a Channel used
 // directly relies on the store never returning a consumed one-time prekey.
 //
-// NewChannel returns an error wrapping ake.ErrUsage for a nil session or
-// invalid ChannelOptions, and ake.ErrSessionClosed for a session that is
-// already closed or consumed.
+// NewChannel returns an error wrapping ake.ErrUsage for a nil session,
+// invalid ChannelOptions or a Signer that is not this endpoint's identity,
+// and ake.ErrSessionClosed for a session that is already closed or
+// consumed.
 func NewChannel(session *ake.Session, opts ChannelOptions) (*Channel, error) {
 	if session == nil {
 		return nil, fmt.Errorf("%w: session required", ake.ErrUsage)
@@ -615,20 +709,39 @@ func NewChannel(session *ake.Session, opts ChannelOptions) (*Channel, error) {
 	if err != nil {
 		return nil, err
 	}
+	var signing *inbandSigning
+	if opts.Signer != nil {
+		// The identities the Session's handshake authenticated: the signer
+		// must hold this endpoint's, and the peer's in-band messages are
+		// verified against the other, never against a key a frame carries.
+		local, peer, err := linkseam.Identities(session)
+		if err != nil {
+			return nil, err
+		}
+		if signing, err = newInbandSigning(opts.Signer, local, peer); err != nil {
+			return nil, err
+		}
+	}
 	// The record root is written into memory newFromRoot holds and clears,
 	// as is every key derived from it, so that no copy of it is left in a
 	// result slot on the stack below the caller.
-	return newFromRoot(role, binding, opts, func(root *[32]byte) error {
+	c, err := newFromRoot(role, binding, opts, func(root *[32]byte) error {
 		return linkseam.ConsumeRecordRoot(session, root)
 	})
+	if err != nil {
+		return nil, err
+	}
+	c.signing = signing
+	return c, nil
 }
 
 // newFromRoot builds a Channel for role and binding from the root that
 // deriveRoot writes into the array it is given, which newFromRoot clears. It
 // calls deriveRoot only after opts has been checked, so that a refused option
-// consumes nothing. The root, the two chain keys and the rekey secret are
-// each written through a pointer into memory newFromRoot clears before it
-// returns, as a ratchet step writes its keys.
+// consumes nothing. The root, the two chain keys, the admission key, the
+// channel instance identifier and the rekey secret are each written through
+// a pointer into memory newFromRoot clears before it returns, as a ratchet
+// step writes its keys.
 func newFromRoot(role ake.SessionRole, binding ake.SessionBinding, opts ChannelOptions, deriveRoot func(root *[32]byte) error) (*Channel, error) {
 	if role != ake.RoleInitiator && role != ake.RoleResponder {
 		return nil, fmt.Errorf("%w: invalid session role", ake.ErrUsage)
@@ -637,10 +750,12 @@ func newFromRoot(role ake.SessionRole, binding ake.SessionBinding, opts ChannelO
 	if err != nil {
 		return nil, err
 	}
-	var root, send, receive, rekeySecret [32]byte
+	var root, send, receive, admitKey, instanceID, rekeySecret [32]byte
 	defer clear(root[:])
 	defer clear(send[:])
 	defer clear(receive[:])
+	defer clear(admitKey[:])
+	defer clear(instanceID[:])
 	defer clear(rekeySecret[:])
 	if err := deriveRoot(&root); err != nil {
 		return nil, err
@@ -648,13 +763,25 @@ func newFromRoot(role ake.SessionRole, binding ake.SessionBinding, opts ChannelO
 	if err := deriveChains(&root, role, initialEpoch, &send, &receive); err != nil {
 		return nil, err
 	}
+	if err := deriveAdmitKey(&root, binding, initialEpoch, &admitKey); err != nil {
+		return nil, err
+	}
+	if err := deriveChannelInstanceID(&root, binding, &instanceID); err != nil {
+		return nil, err
+	}
 	if err := deriveInitialRekeySecret(&root, binding, &rekeySecret); err != nil {
 		return nil, err
 	}
 	// Public derivations through the same caller frames overwrite what the
 	// secret derivations can leave there. Their outputs change no state.
-	var zeroRoot, scrubSend, scrubReceive, scrubRekeySecret [32]byte
+	var zeroRoot, scrubSend, scrubReceive, scrubAdmitKey, scrubInstanceID, scrubRekeySecret [32]byte
 	if err := deriveInitialRekeySecret(&zeroRoot, binding, &scrubRekeySecret); err != nil {
+		return nil, err
+	}
+	if err := deriveChannelInstanceID(&zeroRoot, binding, &scrubInstanceID); err != nil {
+		return nil, err
+	}
+	if err := deriveAdmitKey(&zeroRoot, binding, initialEpoch, &scrubAdmitKey); err != nil {
 		return nil, err
 	}
 	if err := deriveChains(&zeroRoot, role, initialEpoch, &scrubSend, &scrubReceive); err != nil {
@@ -662,6 +789,8 @@ func newFromRoot(role ake.SessionRole, binding ake.SessionBinding, opts ChannelO
 	}
 	clear(scrubSend[:])
 	clear(scrubReceive[:])
+	clear(scrubAdmitKey[:])
+	clear(scrubInstanceID[:])
 	clear(scrubRekeySecret[:])
 	c := &Channel{channelState: &channelState{
 		channelKeys: &channelKeys{
@@ -685,6 +814,8 @@ func newFromRoot(role ake.SessionRole, binding ake.SessionBinding, opts ChannelO
 	}}
 	moveKey(&c.sendChain, &send)
 	moveKey(&c.recv.chain, &receive)
+	moveKey(&c.admitKey, &admitKey)
+	moveKey(&c.instanceID, &instanceID)
 	moveKey(&c.rekeySecret, &rekeySecret)
 	if role == ake.RoleInitiator {
 		c.sendDir, c.recvDir = directionI2R, directionR2I
@@ -754,9 +885,10 @@ func deriveInitialRekeySecret(root *[32]byte, binding ake.SessionBinding, out *[
 // frames of the four HMACs with a field; one with a label alone, after the
 // next rekey secret, which is derived after the epoch root, runs through
 // the frames of the two under P. On error epochRoot and next are clear.
-// The initiator derives the record chains and both confirmations from the
-// epoch root and then immediately clears it; a responder keeps it in a
-// rekeyCandidate until that candidate is committed or destroyed.
+// The initiator derives the record chains, the admission key and both
+// confirmations from the epoch root and then immediately clears it; a
+// responder keeps it in a rekeyCandidate until that candidate is committed
+// or destroyed.
 func deriveRekeyMaterial(current, input *[32]byte, binding ake.SessionBinding, epoch uint32, epochRoot, next *[32]byte) error {
 	clear(epochRoot[:])
 	clear(next[:])
@@ -1303,7 +1435,8 @@ func (c *Channel) untouchedByRekey() error {
 	defer c.rekeyMu.Unlock()
 	if c.sendEpoch != initialEpoch || c.recv.epoch != initialEpoch ||
 		c.pendingSendLive || c.pendingRecv != nil || c.pendingRekeyLive ||
-		c.peerConfirmationLive || len(c.candidates) != 0 {
+		c.peerConfirmationLive || len(c.candidates) != 0 ||
+		c.inband != nil || c.answering != nil || c.offer != nil {
 		return fmt.Errorf("%w: the channel has left epoch 0 or has a rekey under way", ake.ErrUsage)
 	}
 	return nil
@@ -1347,8 +1480,10 @@ func (c *Channel) untouchedByRekey() error {
 // AbortRekey, never by staging over it. Each successful call takes the next
 // attempt number, which the returned confirmation carries; the numbers start
 // at 1 and only go up for the lifetime of the Channel, across aborts,
-// completed rekeys and epochs. When they are used up the call returns
-// ErrExhausted and the Channel pair must be rebuilt.
+// completed rekeys and epochs, and OfferInbandRekey takes them from the
+// same count. When they are used up the call returns ErrExhausted and the
+// Channel pair must be rebuilt. A successful call withdraws an in-band offer
+// the initiator has outstanding and releases its secrets.
 //
 // ErrRekeyState, ErrSessionBinding, ErrExhausted, ErrClosed, a nil session
 // and a call on a responder Channel (both ake.ErrUsage) do not consume
@@ -1475,40 +1610,19 @@ func (c *Channel) stageRekey(session *ake.Session, want ake.SessionRole, wrongRo
 	if initiator && c.attempt == math.MaxUint32 {
 		return RekeyConfirmation{}, ErrExhausted
 	}
-	// The rekey input, the epoch root, the next rekey secret and the two
-	// chain keys are each written through a pointer into these arrays, which
-	// are cleared before the call returns, so that no copy of them is left in
-	// a result slot on the stack below its caller.
-	var input, epochRoot, nextRekeySecret, send, receive [32]byte
+	// The rekey input is written through a pointer into this array, which is
+	// cleared before the call returns, so that no copy of it is left in a
+	// result slot on the stack below its caller.
+	var input [32]byte
 	defer clear(input[:])
-	defer clear(epochRoot[:])
-	defer clear(nextRekeySecret[:])
-	defer clear(send[:])
-	defer clear(receive[:])
 	if err := linkseam.ConsumeRekeyInput(session, &input); err != nil {
 		return RekeyConfirmation{}, err
 	}
-	if err := deriveRekeyMaterial(&c.rekeySecret, &input, c.binding, nextEpoch, &epochRoot, &nextRekeySecret); err != nil {
-		return RekeyConfirmation{}, err
-	}
-	if err := deriveChains(&epochRoot, role, nextEpoch, &send, &receive); err != nil {
-		return RekeyConfirmation{}, err
-	}
 	if !initiator {
-		var zeroRoot, scrubSend, scrubReceive [32]byte
-		if err := deriveChains(&zeroRoot, role, nextEpoch, &scrubSend, &scrubReceive); err != nil {
+		candidate := new(rekeyCandidate)
+		if _, err := c.stageFromInput(&input, nextEpoch, 0, candidate); err != nil {
 			return RekeyConfirmation{}, err
 		}
-		clear(scrubSend[:])
-		clear(scrubReceive[:])
-		// The responder learns the attempt number only from the confirmation,
-		// so the candidate keeps the root until AcceptRekeyConfirmation names
-		// it or it is destroyed.
-		candidate := &rekeyCandidate{epoch: nextEpoch}
-		moveKey(&candidate.root, &epochRoot)
-		moveKey(&candidate.send, &send)
-		moveKey(&candidate.receive, &receive)
-		moveKey(&candidate.rekeySecret, &nextRekeySecret)
 		if len(c.candidates) == maxRekeyCandidates {
 			c.removeCandidate(0)
 		}
@@ -1516,6 +1630,76 @@ func (c *Channel) stageRekey(session *ake.Session, want ake.SessionRole, wrongRo
 		return RekeyConfirmation{}, nil
 	}
 	attempt := c.attempt + 1
+	confirmation, err := c.stageFromInput(&input, nextEpoch, attempt, nil)
+	if err != nil {
+		return RekeyConfirmation{}, err
+	}
+	c.attempt = attempt
+	// The handshake's attempt takes the place of an in-band offer the
+	// initiator had outstanding.
+	c.releaseOffer()
+	return confirmation, nil
+}
+
+// stageFromInput derives the next epoch from input, the rekey input that
+// its caller holds and clears, and the current rekey secret, by the rekey
+// derivation of SPEC.md section 11. On the responder it writes the result
+// into candidate, which keeps the epoch root until a confirmation names it;
+// on the initiator, whose candidate is nil, it installs the result as the
+// pending transition of attempt and returns the initiator's confirmation.
+// It is the one path of both sources of a rekey input, a rekey handshake's
+// export (StageRekey and AddRekeyCandidate) and an in-band exchange
+// (CompleteInbandRekey and AnswerInbandRekey). The caller holds sendMu,
+// recvMu and rekeyMu and has made every check: both directions are on the
+// epoch before nextEpoch and, on the initiator, nothing is pending. On
+// error nothing has changed.
+func (c *Channel) stageFromInput(input *[32]byte, nextEpoch, attempt uint32, candidate *rekeyCandidate) (RekeyConfirmation, error) {
+	// The epoch root, the next rekey secret, the two chain keys and the
+	// admission key are each written through a pointer into these arrays,
+	// which are cleared before the call returns, so that no copy of them is
+	// left in a result slot on the stack below its caller.
+	var epochRoot, nextRekeySecret, send, receive, admitKey [32]byte
+	defer clear(epochRoot[:])
+	defer clear(nextRekeySecret[:])
+	defer clear(send[:])
+	defer clear(receive[:])
+	defer clear(admitKey[:])
+	initiator := c.role == ake.RoleInitiator
+	if err := deriveRekeyMaterial(&c.rekeySecret, input, c.binding, nextEpoch, &epochRoot, &nextRekeySecret); err != nil {
+		return RekeyConfirmation{}, err
+	}
+	if err := deriveChains(&epochRoot, c.role, nextEpoch, &send, &receive); err != nil {
+		return RekeyConfirmation{}, err
+	}
+	if err := deriveAdmitKey(&epochRoot, c.binding, nextEpoch, &admitKey); err != nil {
+		return RekeyConfirmation{}, err
+	}
+	// A public derivation through the same frames overwrites what the
+	// admission key's derivation under the epoch root can leave there. Its
+	// output is public and is cleared.
+	var zeroRoot, scrubAdmitKey [32]byte
+	if err := deriveAdmitKey(&zeroRoot, c.binding, nextEpoch, &scrubAdmitKey); err != nil {
+		return RekeyConfirmation{}, err
+	}
+	clear(scrubAdmitKey[:])
+	if !initiator {
+		var scrubSend, scrubReceive [32]byte
+		if err := deriveChains(&zeroRoot, c.role, nextEpoch, &scrubSend, &scrubReceive); err != nil {
+			return RekeyConfirmation{}, err
+		}
+		clear(scrubSend[:])
+		clear(scrubReceive[:])
+		// The responder of a handshake learns the attempt number only from the
+		// confirmation, so the candidate keeps the root until
+		// AcceptRekeyConfirmation names it or it is destroyed.
+		candidate.epoch = nextEpoch
+		moveKey(&candidate.root, &epochRoot)
+		moveKey(&candidate.send, &send)
+		moveKey(&candidate.receive, &receive)
+		moveKey(&candidate.rekeySecret, &nextRekeySecret)
+		moveKey(&candidate.admitKey, &admitKey)
+		return RekeyConfirmation{}, nil
+	}
 	confirmation, err := deriveRekeyConfirmation(&epochRoot, c.binding, nextEpoch, attempt, c.sendDir)
 	if err != nil {
 		return RekeyConfirmation{}, err
@@ -1524,14 +1708,12 @@ func (c *Channel) stageRekey(session *ake.Session, want ake.SessionRole, wrongRo
 	if err != nil {
 		return RekeyConfirmation{}, err
 	}
-	var zeroRoot [32]byte
 	scrubConfirmation, err := deriveRekeyConfirmation(&zeroRoot, c.binding, nextEpoch, attempt, c.recvDir)
 	if err != nil {
 		return RekeyConfirmation{}, err
 	}
 	clear(scrubConfirmation[:])
-	c.attempt = attempt
-	c.installPending(nextEpoch, &send, &receive, &nextRekeySecret)
+	c.installPending(nextEpoch, &send, &receive, &nextRekeySecret, &admitKey)
 	c.peerConfirmation = RekeyConfirmation{Epoch: nextEpoch, Attempt: attempt, Tag: peerConfirmation}
 	c.localConfirmation = RekeyConfirmation{Epoch: nextEpoch, Attempt: attempt, Tag: confirmation}
 	c.peerConfirmationLive = true
@@ -1539,10 +1721,10 @@ func (c *Channel) stageRekey(session *ake.Session, want ake.SessionRole, wrongRo
 	return c.localConfirmation, nil
 }
 
-// installPending makes the given chains and next rekey secret the Channel's
-// pending transition to epoch and scrubs the caller's copies. Nothing may be
-// pending. The caller holds sendMu, recvMu and rekeyMu.
-func (c *Channel) installPending(epoch uint32, send, receive, rekeySecret *[32]byte) {
+// installPending makes the given chains, next rekey secret and admission key
+// the Channel's pending transition to epoch and scrubs the caller's copies.
+// Nothing may be pending. The caller holds sendMu, recvMu and rekeyMu.
+func (c *Channel) installPending(epoch uint32, send, receive, rekeySecret, admitKey *[32]byte) {
 	moveKey(&c.pendingSend, send)
 	c.pendingSendEpoch = epoch
 	c.pendingSendLive = true
@@ -1552,6 +1734,7 @@ func (c *Channel) installPending(epoch uint32, send, receive, rekeySecret *[32]b
 	}
 	moveKey(&c.pendingRecv.chain, receive)
 	moveKey(&c.pendingRekeySecret, rekeySecret)
+	moveKey(&c.pendingAdmitKey, admitKey)
 	c.pendingRekeyLive = true
 	c.graceLive = false
 	c.oldSinceActivate = 0
@@ -1567,14 +1750,19 @@ func (c *Channel) removeCandidate(index int) {
 	c.candidates = c.candidates[:last]
 }
 
-// destroyCandidates erases every uncommitted candidate. The caller holds
-// rekeyMu.
+// destroyCandidates erases every uncommitted candidate, the in-band one and
+// the one of an answer being made included. The caller holds rekeyMu.
 func (c *Channel) destroyCandidates() {
 	for i, candidate := range c.candidates {
 		candidate.destroy()
 		c.candidates[i] = nil
 	}
 	c.candidates = nil
+	c.destroyInband()
+	if c.answering != nil {
+		c.answering.destroy()
+		c.answering = nil
+	}
 }
 
 // matchesStaged reports whether peer is the value expected from the peer for
@@ -1592,6 +1780,7 @@ func (c *Channel) clearConfirmations() {
 	c.localConfirmation = RekeyConfirmation{}
 	c.peerConfirmationLive = false
 	c.peerConfirmationVerified = false
+	c.peerConfirmationInband = false
 }
 
 // VerifyRekeyConfirmation is the initiator's check of the responder's reply
@@ -1664,7 +1853,14 @@ func (c *Channel) VerifyRekeyConfirmation(reply RekeyConfirmation) error {
 // doing the same: its number is lower, so it is stale. An initiator that
 // vanished after the responder committed therefore leaves nothing to repair:
 // the old epoch keeps working and its next attempt supersedes the
-// commitment.
+// commitment. The in-band candidate (AnswerInbandRekey) is a candidate like
+// the others, named only with the attempt number of the offer the initiator
+// signed; a commitment keeps it only if its attempt number is higher. A
+// commitment also ends an AnswerInbandRekey that is making an answer for an
+// attempt number not higher than the committed one: that call keeps no
+// candidate and returns ErrRekeyState, or the error of a step of its own
+// that failed before it looked at the reservation again, as
+// AnswerInbandRekey lists them.
 //
 // ErrRekeyConfirmation means peer can never apply and is discarded: it names
 // an epoch other than the one after the current receiving epoch (an earlier
@@ -1702,11 +1898,22 @@ func (c *Channel) VerifyRekeyConfirmation(reply RekeyConfirmation) error {
 // A Driver makes this call for an application that uses one. Call it
 // directly only to carry a rekey out under a framing of your own.
 func (c *Channel) AcceptRekeyConfirmation(peer RekeyConfirmation) (RekeyConfirmation, error) {
+	reply, _, err := c.acceptRekeyConfirmation(peer)
+	return reply, err
+}
+
+// acceptRekeyConfirmation is AcceptRekeyConfirmation that also reports, when
+// it returns the reply, whether the commitment that reply answers is to the
+// in-band candidate. That is decided by the candidate the confirmation
+// matched, as the commitment is made, and not by its epoch and attempt
+// number: a handshake candidate's root gives the tags of every attempt
+// number, that of an in-band answer included.
+func (c *Channel) acceptRekeyConfirmation(peer RekeyConfirmation) (RekeyConfirmation, bool, error) {
 	if c == nil {
-		return RekeyConfirmation{}, errNilChannel
+		return RekeyConfirmation{}, false, errNilChannel
 	}
 	if c.channelState == nil {
-		return RekeyConfirmation{}, ErrClosed
+		return RekeyConfirmation{}, false, ErrClosed
 	}
 	// Committing installs the pending transition, which spans all three locks.
 	c.sendMu.Lock()
@@ -1714,16 +1921,16 @@ func (c *Channel) AcceptRekeyConfirmation(peer RekeyConfirmation) (RekeyConfirma
 	defer c.recvMu.Unlock()
 	defer c.sendMu.Unlock()
 	if !c.sendLive || !c.recvLive {
-		return RekeyConfirmation{}, ErrClosed
+		return RekeyConfirmation{}, false, ErrClosed
 	}
 	if c.role != ake.RoleResponder {
-		return RekeyConfirmation{}, fmt.Errorf("%w: AcceptRekeyConfirmation is for the channel responder", ake.ErrUsage)
+		return RekeyConfirmation{}, false, fmt.Errorf("%w: AcceptRekeyConfirmation is for the channel responder", ake.ErrUsage)
 	}
 	c.rekeyMu.Lock()
 	defer c.rekeyMu.Unlock()
 	committed := c.peerConfirmationLive
 	if c.matchesStaged(peer) {
-		return c.localConfirmation, nil
+		return c.localConfirmation, c.peerConfirmationInband, nil
 	}
 	// Candidates exist only for the epoch after the receiving one:
 	// AddRekeyCandidate requires both directions on the same epoch. No other
@@ -1731,43 +1938,58 @@ func (c *Channel) AcceptRekeyConfirmation(peer RekeyConfirmation) (RekeyConfirma
 	// receiving epoch moving.
 	// The receiving epoch never exceeds maxEpoch, so the sum cannot wrap.
 	if peer.Epoch != c.recv.epoch+1 || (committed && peer.Attempt <= c.peerConfirmation.Attempt) {
-		return RekeyConfirmation{}, ErrRekeyConfirmation
+		return RekeyConfirmation{}, false, ErrRekeyConfirmation
 	}
+	// index is that of the handshake candidate peer names, or -1; named is
+	// that candidate or the in-band one.
 	index := -1
+	var named *rekeyCandidate
 	for i, candidate := range c.candidates {
 		if candidate.epoch != peer.Epoch {
 			continue
 		}
 		expected, err := deriveRekeyConfirmation(&candidate.root, c.binding, peer.Epoch, peer.Attempt, c.recvDir)
 		if err != nil {
-			return RekeyConfirmation{}, err
+			return RekeyConfirmation{}, false, err
 		}
 		if subtle.ConstantTimeCompare(expected[:], peer.Tag[:]) == 1 {
 			index = i
+			named = candidate
 			break
 		}
 	}
-	if index < 0 {
+	// The in-band candidate is named only with the attempt number its
+	// exchange bound into its epoch root, which the initiator signed.
+	if held := c.inband; named == nil && held != nil && held.epoch == peer.Epoch && held.attempt == peer.Attempt {
+		expected, err := deriveRekeyConfirmation(&held.root, c.binding, peer.Epoch, peer.Attempt, c.recvDir)
+		if err != nil {
+			return RekeyConfirmation{}, false, err
+		}
+		if subtle.ConstantTimeCompare(expected[:], peer.Tag[:]) == 1 {
+			named = &held.rekeyCandidate
+		}
+	}
+	if named == nil {
 		// A public derivation through the same frames overwrites what the
 		// expansions under the candidates' roots can leave there. Its output
 		// is public and is cleared.
 		var zeroRoot [32]byte
 		scrubExpected, err := deriveRekeyConfirmation(&zeroRoot, c.binding, peer.Epoch, peer.Attempt, c.recvDir)
 		if err != nil {
-			return RekeyConfirmation{}, err
+			return RekeyConfirmation{}, false, err
 		}
 		clear(scrubExpected[:])
-		return RekeyConfirmation{}, ErrRekeyUnmatched
+		return RekeyConfirmation{}, false, ErrRekeyUnmatched
 	}
-	candidate := c.candidates[index]
+	candidate := named
 	reply, err := deriveRekeyConfirmation(&candidate.root, c.binding, peer.Epoch, peer.Attempt, c.sendDir)
 	if err != nil {
-		return RekeyConfirmation{}, err
+		return RekeyConfirmation{}, false, err
 	}
 	var zeroRoot [32]byte
 	scrubReply, err := deriveRekeyConfirmation(&zeroRoot, c.binding, peer.Epoch, peer.Attempt, c.sendDir)
 	if err != nil {
-		return RekeyConfirmation{}, err
+		return RekeyConfirmation{}, false, err
 	}
 	clear(scrubReply[:])
 	if committed {
@@ -1779,19 +2001,34 @@ func (c *Channel) AcceptRekeyConfirmation(peer RekeyConfirmation) (RekeyConfirma
 		// reaches. It refuses rather than destroy keys under which a record
 		// has authenticated.
 		if !c.pendingSendLive || c.pendingRecv == nil {
-			return RekeyConfirmation{}, ErrRekeyState
+			return RekeyConfirmation{}, false, ErrRekeyState
 		}
 		c.destroyStaged()
 	}
-	c.installPending(candidate.epoch, &candidate.send, &candidate.receive, &candidate.rekeySecret)
+	c.installPending(candidate.epoch, &candidate.send, &candidate.receive, &candidate.rekeySecret, &candidate.admitKey)
 	c.peerConfirmation = peer
 	c.localConfirmation = RekeyConfirmation{Epoch: peer.Epoch, Attempt: peer.Attempt, Tag: reply}
 	c.peerConfirmationLive = true
 	c.peerConfirmationVerified = true
+	c.peerConfirmationInband = index < 0
 	// The expected confirmation and the reply are stored, so the root has no
-	// further use: removing the candidate erases it.
-	c.removeCandidate(index)
-	return c.localConfirmation, nil
+	// further use: removing the candidate erases it. The other handshake
+	// candidates stay, since a later confirmation may name them. The in-band
+	// candidate stays only with a higher attempt number than the one
+	// committed to: it is named only at its own number, and a lower or equal
+	// one is stale while the commitment lasts. The same holds for the
+	// candidate of an answer being made, whose call then keeps nothing.
+	if index >= 0 {
+		c.removeCandidate(index)
+	}
+	if held := c.inband; held != nil && (index < 0 || held.attempt <= peer.Attempt) {
+		c.destroyInband()
+	}
+	if res := c.answering; res != nil && res.attempt <= peer.Attempt {
+		res.destroy()
+		c.answering = nil
+	}
+	return c.localConfirmation, c.peerConfirmationInband, nil
 }
 
 // ActivateRekey switches the sending direction to the staged epoch, the one
@@ -1812,9 +2049,10 @@ func (c *Channel) AcceptRekeyConfirmation(peer RekeyConfirmation) (RekeyConfirma
 // equal from this call on, nothing tells it that the initiator has followed,
 // and if that record is lost while it sends nothing else the initiator waits
 // until its timeout. A retransmission of the initiator's first new-epoch
-// record, which the responder's Open refuses with ErrReplay or ErrTooOld, is
-// the sign that the initiator is still waiting, and the responder answers it
-// by retransmitting the kept bytes. Without its precondition the call
+// record, which the responder's Open refuses with ErrReplay or ErrTooOld,
+// may mean that the initiator is still waiting; the refused header is not
+// authenticated. The responder answers it by retransmitting the kept bytes,
+// at most once per resend interval. Without its precondition the call
 // returns ErrRekeyState and changes nothing: wait for the missing reply or
 // record and call again. Nothing carries over from an earlier or an aborted
 // transition.
@@ -1897,8 +2135,9 @@ func (c *Channel) ActivateRekey() (uint32, error) {
 }
 
 // promoteRekeySecret destroys the old rekey-chain secret and makes the staged
-// one authoritative when the first local direction enters the new epoch. A
-// concurrent or later entry by the other direction is the expected no-op.
+// one authoritative when the first local direction enters the new epoch, and
+// does the same with the old and the staged admission keys. A concurrent or
+// later entry by the other direction is the expected no-op.
 //
 // Both entries, the responder's receive promotion and its ActivateRekey, also
 // destroy its remaining candidates: they were derived from the old secret for
@@ -1912,6 +2151,8 @@ func (c *Channel) promoteRekeySecret() {
 	}
 	clear(c.rekeySecret[:])
 	moveKey(&c.rekeySecret, &c.pendingRekeySecret)
+	clear(c.admitKey[:])
+	moveKey(&c.admitKey, &c.pendingAdmitKey)
 	c.pendingRekeyLive = false
 }
 
@@ -1928,21 +2169,26 @@ func (c *Channel) promoteRekeySecret() {
 // stays committed, with the current epoch working, until the confirmation of
 // the initiator's next attempt supersedes that commitment (see
 // AcceptRekeyConfirmation). The attempt number is not given back; the next
-// StageRekey takes a higher one.
+// StageRekey takes a higher one. An initiator with an in-band offer
+// outstanding (OfferInbandRekey) withdraws it the same way and releases its
+// secrets.
 //
 // The responder may call it only while it is not committed, for example on a
-// timeout of its own; it then destroys all of its candidates. It should do
+// timeout of its own; it then destroys all of its candidates, the in-band
+// one (AnswerInbandRekey) included, and that of an answer being signed,
+// which AnswerInbandRekey then does not keep. It should do
 // so when it holds candidates that no confirmation has named within that
 // timeout: a candidate displaces nothing, but it keeps next-epoch key
 // material in memory until it is destroyed, which otherwise happens only
 // when a transition completes. Once AcceptRekeyConfirmation has succeeded it
 // gets ErrRekeyCommitted and changes nothing: keep waiting for the
 // initiator's first staged-epoch record or for the confirmation of its next
-// attempt.
+// attempt. DiscardRekeyCandidates destroys the candidates of a committed
+// responder and keeps its commitment.
 //
 // ErrRekeyState means nothing is staged: the initiator has no staged
-// transition or has already activated it, or the responder has no
-// candidates.
+// transition or in-band offer, or has already activated the transition, or
+// the responder has no candidates.
 //
 // A Driver makes this call for an application that uses one. Call it
 // directly only to carry a rekey out under a framing of your own.
@@ -1966,16 +2212,56 @@ func (c *Channel) AbortRekey() error {
 		if c.peerConfirmationLive {
 			return ErrRekeyCommitted
 		}
-		if len(c.candidates) == 0 {
+		if len(c.candidates) == 0 && c.inband == nil && c.answering == nil {
 			return ErrRekeyState
 		}
 		c.destroyCandidates()
+		return nil
+	}
+	if c.offer != nil {
+		c.releaseOffer()
 		return nil
 	}
 	if !c.pendingSendLive || c.pendingRecv == nil {
 		return ErrRekeyState
 	}
 	c.destroyStaged()
+	return nil
+}
+
+// DiscardRekeyCandidates destroys every candidate the responder holds that
+// it has not committed to, in-band or handshake, and keeps any commitment.
+// It is the responder's way to erase, on a timeout of its own, candidates
+// that no confirmation has named while it is committed, when AbortRekey is
+// refused: they displace nothing, but they keep next-epoch key material in
+// memory, and an in-band candidate makes every offer with an attempt number
+// not above its own stale. The candidates' keys are erased as AbortRekey
+// erases them, those of an answer being signed included. With no candidate
+// it changes nothing and returns nil. A call
+// on an initiator Channel returns an error wrapping ake.ErrUsage.
+//
+// A Driver makes this call for an application that uses one. Call it
+// directly only to carry a rekey out under a framing of your own.
+func (c *Channel) DiscardRekeyCandidates() error {
+	if c == nil {
+		return errNilChannel
+	}
+	if c.channelState == nil {
+		return ErrClosed
+	}
+	c.sendMu.Lock()
+	c.recvMu.Lock()
+	defer c.recvMu.Unlock()
+	defer c.sendMu.Unlock()
+	if !c.sendLive || !c.recvLive {
+		return ErrClosed
+	}
+	if c.role != ake.RoleResponder {
+		return fmt.Errorf("%w: DiscardRekeyCandidates is for the channel responder", ake.ErrUsage)
+	}
+	c.rekeyMu.Lock()
+	defer c.rekeyMu.Unlock()
+	c.destroyCandidates()
 	return nil
 }
 
@@ -1988,6 +2274,7 @@ func (c *Channel) destroyStaged() {
 	c.pendingRecv.clear()
 	c.pendingRecv = nil
 	clear(c.pendingRekeySecret[:])
+	clear(c.pendingAdmitKey[:])
 	c.pendingRekeyLive = false
 	c.clearConfirmations()
 	c.graceLive = false
@@ -2146,12 +2433,16 @@ func (c *Channel) Zero() {
 	c.rekeyMu.Lock()
 	clear(c.rekeySecret[:])
 	clear(c.pendingRekeySecret[:])
+	clear(c.admitKey[:])
+	clear(c.pendingAdmitKey[:])
 	c.rekeyLive = false
 	c.pendingRekeyLive = false
 	c.clearConfirmations()
 	c.destroyCandidates()
+	c.releaseOffer()
 	c.rekeyMu.Unlock()
 	clear(c.binding[:])
+	clear(c.instanceID[:])
 	c.sendLive, c.recvLive = false, false
 	c.pendingSendLive = false
 	c.pendingSendEpoch = 0

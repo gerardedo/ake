@@ -243,9 +243,30 @@ func testChannels(t *testing.T, initiatorOpts, responderOpts ChannelOptions) (*C
 	}
 	aSession.Zero()
 	bSession.Zero()
-	t.Cleanup(a.Zero)
-	t.Cleanup(b.Zero)
+	t.Cleanup(func() { zeroAtCleanup(t, a.Zero) })
+	t.Cleanup(func() { zeroAtCleanup(t, b.Zero) })
 	return a, b
+}
+
+// zeroAtCleanup runs zero, a Zero method, at the end of a test. After a
+// failure Zero may wait for a call the failure left holding a lock: it is
+// then given 5 s on a goroutine of its own, and the test reports it rather
+// than hold the package up.
+func zeroAtCleanup(t *testing.T, zero func()) {
+	if !t.Failed() {
+		zero()
+		return
+	}
+	zeroed := make(chan struct{})
+	go func() {
+		zero()
+		close(zeroed)
+	}()
+	select {
+	case <-zeroed:
+	case <-time.After(5 * time.Second):
+		t.Error("Zero did not return within 5 s after the test failed")
+	}
 }
 
 // stageRekeyPair stages one fresh handshake on the initiator a and the

@@ -1,0 +1,150 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(*
+   Separation of the admission key and the channel instance identifier
+   from the other expansions of a Channel root, and from each other.
+
+   Each of up to NChannelRoots hidden roots is expanded, after the
+   zero-salt Extract, at five kinds of input: the two directional chain
+   seeds, the initial carried rekey secret, the admission key and the
+   channel instance identifier.  The adversary chooses the binding and the
+   epoch of the root and whether it receives the admission key and the
+   identifier.  With the admission key it computes every admission tag
+   itself.  For a root whose two values it does not receive, it asks for
+   confirmation values under the same root; a root whose two values it
+   receives has no further oracle.
+
+   The queries are secrecy of each chain seed and of the carried secret,
+   for every root, and secrecy of the admission key and of the identifier
+   of every root for which the adversary did not ask for them.  Each query
+   also gives the adversary the other four values.  The queries on the
+   seeds and on the carried secret thus give out a withheld root's
+   admission key and identifier as public variables, so that such a root
+   gives the adversary what a root with the two values handed out would,
+   and the confirmation values beside.
+
+   The game gives every root all five expansions.  In the record package
+   only the root a Channel is keyed with has a carried secret and an
+   identifier among its expansions, and a Channel has one identifier for
+   its life; a root of a later epoch has the chain seeds, the admission key
+   and the confirmation values.  The game's root therefore has the siblings
+   of an initial root at an epoch of the adversary's choice, which is every
+   sibling a later root has and two more.
+*)
+
+proof {
+  crypto root_extract32 **;
+  crypto prf(ExpandRoot) **;
+  success
+}
+
+type channel_root_t [fixed,large].
+type prk_t [fixed,large].
+type secret_t [fixed,large].
+define(`ROOT32_TYPE',`channel_root_t')dnl
+define(`PRK48_TYPE',`prk_t')dnl
+include(`assumptions/root-extract32.ocvl')
+
+type binding_t [fixed].
+type epoch_t [fixed].
+type direction_t [fixed].
+type confirmation_context_t [bounded].
+type expand_input_t [bounded].
+
+const I2RDirection: direction_t.
+const R2IDirection: direction_t.
+equation I2RDirection <> R2IDirection.
+
+(*
+   The five kinds of input, as the record package builds them:
+
+     ChainInput(d, Epoch)   "ake-record-i2r-v1" or "ake-record-r2i-v1",
+                            unframed, followed by uint32be(Epoch)
+     CarriedInput(B)        AAD("ake-record-rekey-chain-v1", B, uint32be(0))
+     AdmitInput(B, Epoch)   AAD("ake-record-inband-admit-v1", B,
+                            uint32be(Epoch))
+     InstanceInput(B)       AAD("ake-record-channel-instance-v1", B)
+     ConfirmationInput(c)   AAD("ake-record-rekey-confirm-v1", B,
+                            uint32be(Epoch), uint32be(Attempt), direction),
+                            with c standing for the four fields
+
+   The constructors are injective and pairwise disjoint.  That is sound for
+   these byte strings: AAD frames each field with its four-byte length, so
+   a framed input determines its fields and begins with the length of its
+   label, whose first byte is zero; the four framed labels are pairwise
+   distinct; an unframed chain input begins with the letter "a", and the
+   two direction labels have one length and differ, so a chain input
+   determines its direction and its epoch.
+*)
+fun ChainInput(direction_t, epoch_t): expand_input_t [data].
+fun CarriedInput(binding_t): expand_input_t [data].
+fun AdmitInput(binding_t, epoch_t): expand_input_t [data].
+fun InstanceInput(binding_t): expand_input_t [data].
+fun ConfirmationInput(confirmation_context_t): expand_input_t [data].
+equation forall direction: direction_t, epoch: epoch_t, binding: binding_t;
+  ChainInput(direction, epoch) <> CarriedInput(binding).
+equation forall direction: direction_t, epoch: epoch_t, binding: binding_t,
+  other: epoch_t;
+  ChainInput(direction, epoch) <> AdmitInput(binding, other).
+equation forall direction: direction_t, epoch: epoch_t, binding: binding_t;
+  ChainInput(direction, epoch) <> InstanceInput(binding).
+equation forall direction: direction_t, epoch: epoch_t,
+  context: confirmation_context_t;
+  ChainInput(direction, epoch) <> ConfirmationInput(context).
+equation forall binding: binding_t, epoch: epoch_t, other: binding_t;
+  AdmitInput(binding, epoch) <> CarriedInput(other).
+equation forall binding: binding_t, other: binding_t;
+  InstanceInput(binding) <> CarriedInput(other).
+equation forall context: confirmation_context_t, binding: binding_t;
+  ConfirmationInput(context) <> CarriedInput(binding).
+equation forall binding: binding_t, epoch: epoch_t, other: binding_t;
+  AdmitInput(binding, epoch) <> InstanceInput(other).
+equation forall binding: binding_t, epoch: epoch_t,
+  context: confirmation_context_t;
+  AdmitInput(binding, epoch) <> ConfirmationInput(context).
+equation forall binding: binding_t, context: confirmation_context_t;
+  InstanceInput(binding) <> ConfirmationInput(context).
+
+proba AdvExpandRoot.
+expand PRF(
+  prk_t,
+  expand_input_t,
+  secret_t,
+  ExpandRoot,
+  AdvExpandRoot
+).
+
+type derive_result_t [bounded].
+fun Revealed(secret_t, secret_t): derive_result_t [data].
+const Withheld: derive_result_t.
+
+param NChannelRoots.
+param NConfirmations.
+
+query secret i2r_seed
+  public_vars r2i_seed, carried_secret, withheld_admit_key, withheld_instance_id.
+query secret r2i_seed
+  public_vars i2r_seed, carried_secret, withheld_admit_key, withheld_instance_id.
+query secret carried_secret
+  public_vars i2r_seed, r2i_seed, withheld_admit_key, withheld_instance_id.
+query secret withheld_admit_key
+  public_vars i2r_seed, r2i_seed, carried_secret, withheld_instance_id.
+query secret withheld_instance_id
+  public_vars i2r_seed, r2i_seed, carried_secret, withheld_admit_key.
+
+process
+  foreach channel <= NChannelRoots do
+  Derive(binding: binding_t, epoch: epoch_t, reveal: bool) :=
+    root <-R channel_root_t;
+    let prk = Extract32(root) in
+    let i2r_seed: secret_t = ExpandRoot(prk, ChainInput(I2RDirection, epoch)) in
+    let r2i_seed: secret_t = ExpandRoot(prk, ChainInput(R2IDirection, epoch)) in
+    let carried_secret: secret_t = ExpandRoot(prk, CarriedInput(binding)) in
+    let admit_key = ExpandRoot(prk, AdmitInput(binding, epoch)) in
+    let instance_id = ExpandRoot(prk, InstanceInput(binding)) in
+    if reveal then return(Revealed(admit_key, instance_id)) else
+    let withheld_admit_key: secret_t = admit_key in
+    let withheld_instance_id: secret_t = instance_id in
+    return(Withheld);
+    foreach confirmation <= NConfirmations do
+    Confirm(context: confirmation_context_t) :=
+      return(ExpandRoot(prk, ConfirmationInput(context)))

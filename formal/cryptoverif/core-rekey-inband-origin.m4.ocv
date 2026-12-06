@@ -1,0 +1,105 @@
+(* SPDX-License-Identifier: Apache-2.0 *)
+(* Content origin of the two in-band messages.  Each identity signs offer
+   inputs, answer inputs and inputs of every other signed format, for a
+   binding, a channel instance identifier and cores of the adversary's
+   choice: the honest in-band calls of its Channel lives and every use of
+   its signer by another party are such signatures.  Each run reveals the
+   X25519 identity scalar and the signing seed of the component outside the
+   reduction.  A verifier checks a message against the identity it holds
+   for its peer and never against a key the message carries.  An accepted
+   message may be a repeat, so the correspondences are not injective. *)
+proof {
+ifdef(`ED_ROUTE',`  crypto uf_cma(EdSign) signer_ed;',`  crypto uf_cma(MLSign) signer_ml;')
+  success
+}
+
+include(`assumptions/hybrid-identity.ocvl')
+
+(* An offer and an answer core have one length and one layout.  OfferInput
+   stands for AAD(L_os, B, CID, O) and AnswerInput for
+   AAD(L_as, B, CID, O, A).  OtherInput stands for every other signed input
+   of the suite; the first framed field of each is a distinct label. *)
+type binding_t [fixed].
+type instance_t [fixed].
+type core_t [bounded].
+type other_fields_t [bounded].
+fun OfferInput(binding_t, instance_t, core_t): signed_input_t [data].
+fun AnswerInput(binding_t, instance_t, core_t, core_t): signed_input_t [data].
+fun OtherInput(other_fields_t): signed_input_t [data].
+equation forall b: binding_t, c: instance_t, o: core_t, b2: binding_t,
+  c2: instance_t, o2: core_t, a2: core_t;
+  OfferInput(b, c, o) <> AnswerInput(b2, c2, o2, a2).
+equation forall b: binding_t, c: instance_t, o: core_t, f: other_fields_t;
+  OfferInput(b, c, o) <> OtherInput(f).
+equation forall b: binding_t, c: instance_t, o: core_t, a: core_t,
+  f: other_fields_t;
+  AnswerInput(b, c, o, a) <> OtherInput(f).
+
+(* Used only by check.sh's negative controls, which take the context out of
+   a signed offer input and the offer out of a signed answer input. *)
+const NoBinding: binding_t.
+const NoInstance: instance_t.
+const NoCore: core_t.
+
+event OfferSigned(identity_public_t, binding_t, instance_t, core_t).
+event OfferAccepted(identity_public_t, binding_t, instance_t, core_t).
+event AnswerSigned(identity_public_t, binding_t, instance_t, core_t, core_t).
+event AnswerAccepted(identity_public_t, binding_t, instance_t, core_t, core_t).
+
+query forall p: identity_public_t, b: binding_t, c: instance_t, o: core_t;
+  event(OfferAccepted(p,b,c,o)) ==> event(OfferSigned(p,b,c,o)).
+query forall p: identity_public_t, b: binding_t, c: instance_t, o: core_t,
+  a: core_t;
+  event(AnswerAccepted(p,b,c,o,a)) ==> event(AnswerSigned(p,b,c,o,a)).
+
+param NIdentities, NOfferSignatures, NAnswerSignatures, NOtherSignatures,
+  NOfferChecks, NAnswerChecks.
+
+process
+  foreach identity <= NIdentities do
+    Setup() :=
+      signer_ml <-R ml_seed_t;
+      signer_ed <-R ed_seed_t;
+      signer_x <-R x_seed_t;
+      let p = Identity(MLPublic(signer_ml),EdPublic(signer_ed),XPublic(signer_x)) in
+      return((p, signer_x, ifdef(`ED_ROUTE',`signer_ml',`signer_ed')));
+      (
+        (foreach offer_signature <= NOfferSignatures do
+          SignOffer(binding:binding_t, instance:instance_t, offer:core_t) :=
+            let m = OfferInput(binding, instance, offer) in
+            let sig = CompositeSign(m,MLPrivate(signer_ml),EdPrivate(signer_ed)) in
+            event OfferSigned(p,binding,instance,offer);
+            return(sig)
+        ) |
+        (foreach answer_signature <= NAnswerSignatures do
+          SignAnswer(binding:binding_t, instance:instance_t, offer:core_t,
+            answer:core_t) :=
+            let m = AnswerInput(binding, instance, offer, answer) in
+            let sig = CompositeSign(m,MLPrivate(signer_ml),EdPrivate(signer_ed)) in
+            event AnswerSigned(p,binding,instance,offer,answer);
+            return(sig)
+        ) |
+        (foreach other_signature <= NOtherSignatures do
+          SignOther(fields:other_fields_t) :=
+            return(CompositeSign(OtherInput(fields),MLPrivate(signer_ml),
+              EdPrivate(signer_ed)))
+        ) |
+        (foreach offer_check <= NOfferChecks do
+          AcceptOffer(binding:binding_t, instance:instance_t, offer:core_t,
+            sig:signature_t) :=
+            let m = OfferInput(binding, instance, offer) in
+            if CompositeCheck(m,p,sig) then (
+              event OfferAccepted(p,binding,instance,offer);
+              return(true)
+            ) else return(false)
+        ) |
+        (foreach answer_check <= NAnswerChecks do
+          AcceptAnswer(binding:binding_t, instance:instance_t, offer:core_t,
+            answer:core_t, sig:signature_t) :=
+            let m = AnswerInput(binding, instance, offer, answer) in
+            if CompositeCheck(m,p,sig) then (
+              event AnswerAccepted(p,binding,instance,offer,answer);
+              return(true)
+            ) else return(false)
+        )
+      )

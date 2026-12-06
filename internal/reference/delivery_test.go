@@ -121,6 +121,9 @@ type deliveryEnd struct {
 	// first is the number of the first message this end's Delivery took:
 	// the messages its application had passed to the Deliveries before it.
 	first uint64
+	// offered holds every message this end's application offered, by
+	// number, when the net is strict.
+	offered map[uint64][]byte
 }
 
 func (e *deliveryEnd) count(event record.LinkEvent) int {
@@ -172,6 +175,16 @@ type deliveryNet struct {
 	// with: the zero value, which gives the defaults, unless a test sets it
 	// before the ends start.
 	channel record.ChannelOptions
+	// inband gives every Link of the two ends its party's identity as its
+	// in-band signer, and rekeyInterval as its Driver's RekeyInterval, when
+	// a test sets it before the ends start.
+	inband        bool
+	rekeyInterval time.Duration
+	// strict, set by a test before any message is offered, has act fail on
+	// PeerRestarted and require each message handed over to be the whole
+	// message the peer offered under the next number, byte for byte: for
+	// tests in which neither end makes a new Delivery.
+	strict bool
 
 	packets deliveryPackets
 	sentN   uint64
@@ -238,6 +251,10 @@ func (n *deliveryNet) boot(i int) {
 	}
 	if e.slow {
 		opts.Driver.ResendInterval, opts.Driver.RekeyTimeout = 2*DriverResendInterval, 2*DriverRekeyTimeout
+	}
+	if n.inband {
+		opts.Signer = e.party.identity
+		opts.Driver.RekeyInterval = n.rekeyInterval
 	}
 	link, err := record.NewLink(opts)
 	if err != nil {
@@ -361,6 +378,9 @@ func (n *deliveryNet) act(i int, out DeliveryOutput) {
 		n.transmit(1-i, linkItemFrame, frame)
 	}
 	if out.PeerRestarted {
+		if n.strict {
+			n.t.Fatalf("end %d reported PeerRestarted, and neither end made a new Delivery", i)
+		}
 		e.peerRestarts++
 		e.unconfirmed += out.Unconfirmed
 		e.gap, e.unreported = true, false
@@ -375,6 +395,9 @@ func (n *deliveryNet) act(i int, out DeliveryOutput) {
 			n.t.Fatalf("end %d was handed message %x, which has no number", i, message)
 		}
 		number := binary.BigEndian.Uint64(message)
+		if want, ok := n.ends[1-i].offered[number]; n.strict && (number != e.got || !ok || !bytes.Equal(message, want)) {
+			n.t.Fatalf("end %d was handed message %x, want message %d, %x", i, message, e.got, n.ends[1-i].offered[e.got])
+		}
 		switch {
 		case number == e.got:
 		case e.gap && number > e.got:
@@ -626,8 +649,15 @@ func (n *deliveryNet) offer(i int) {
 	}
 	message := make([]byte, 8, 24)
 	binary.BigEndian.PutUint64(message, e.sent)
+	message = append(message, "reference message"[:n.rng.IntN(17)]...)
+	if n.strict {
+		if e.offered == nil {
+			e.offered = make(map[uint64][]byte)
+		}
+		e.offered[e.sent] = bytes.Clone(message)
+	}
 	e.sent++
-	e.pending = append(e.pending, append(message, "reference message"[:n.rng.IntN(17)]...))
+	e.pending = append(e.pending, message)
 	n.flush(i)
 }
 

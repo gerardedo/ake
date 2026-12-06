@@ -9,8 +9,12 @@ ake is a small, security-sensitive, signed hybrid 4DH authenticated key
 exchange library. Correctness and misuse resistance matter more than velocity.
 It is not a secure-messaging protocol. The record package adds an in-memory
 symmetric ratchet and replay window, but there is no durable replay state,
-post-compromise ratchet, or identity trust model — those belong to the caller.
-When unsure, stop and ask rather than guess.
+per-message DH ratchet, or identity trust model — those belong to the caller.
+Without an in-band signer nothing rekeys by itself. With one, a record `Driver`
+or `Link` runs signed X25519 + ML-KEM-1024 rekeys on a schedule, and each that
+completes heals a compromise of the channel's state against a party that holds
+neither identity key and cannot use either signer; SPEC.md section 17 states the
+exact limits. When unsure, stop and ask rather than guess.
 
 ## Where the analysis lives
 
@@ -47,6 +51,10 @@ When unsure, stop and ask rather than guess.
     initial message;
   - record/testdata/kat.json (record/kat_test.go and
     record/kat_framing_test.go), produced by record/testdata/generate.py;
+  - record/testdata/inband-mldsa.json (inband_signer_test.go), the ML-DSA-87
+    components of the record vectors' in-band identities and signatures,
+    which record/testdata/generate.py takes as inputs and the test
+    reproduces by deterministic signing;
   - prekey/testdata/replenishment-batch-id.json
     (prekey/batch_id_vector_test.go), the identifiers of replenishment
     batches, which have no second source: the test computes each from the
@@ -71,21 +79,19 @@ When unsure, stop and ask rather than guess.
 - Give every fixed-size byte value of a wire, restore or stored form, and
   every fixed-size public value the API returns, a text form, but the
   signatures, the nonces, IdentityPrivateKey and the ML-KEM seed, which are
-  byte slices: the
-  nonces are Envelope.Nonce and the nonce Session.Seal,
+  byte slices: the nonces are Envelope.Nonce and the nonce Session.Seal,
   record.SealHandshakePurpose, record.SealLinkPurpose and
   record.Link.SealPurpose return (json_forms_test.go). In encoding/json and
   encoding/json/v2 every fixed-size key, digest, tag and identifier with a text
   form is one string of lower-case hexadecimal; the byte-slice exceptions,
   including IdentityPrivateKey, are base64. encoding/gob writes the bytes. A
-  fixed-size byte array
-  is therefore never a bare `[N]byte` there: it is a named type with
-  String, MarshalText and UnmarshalText, as PublicIdentity,
+  fixed-size byte array is therefore never a bare `[N]byte` there: it is a
+  named type with String, MarshalText and UnmarshalText, as PublicIdentity,
   X25519PublicKey, the digest types and SessionBinding, a public value,
-  have (text.go). SignedPreKeyPair.Private and OneTimePreKeyPair.Private
-  return an X25519PrivateKey and an MLKEMSeed. The secrets handed out for
-  use at once, the exports, stay bare arrays, and guard_fields_test.go
-  lists them (fixedSizeSecrets).
+  have (text.go). SignedPreKeyPair.Private returns an X25519PrivateKey.
+  OneTimePreKeyPair.Private returns an X25519PrivateKey and an MLKEMSeed.
+  The secrets handed out for use at once, the exports, stay bare arrays,
+  and guard_fields_test.go lists them (fixedSizeSecrets).
   That test parses the three packages and fails for a fixed-size byte
   array without MarshalText and UnmarshalText in a field of an exported
   struct, through pointers, slices, arrays, maps, a struct written in the
@@ -143,7 +149,14 @@ When unsure, stop and ask rather than guess.
   (print_name_alone_test.go in each package, which also prints them while
   another goroutine uses them, and which the -short run under the race
   detector checks). A new type of that kind gets the same Format and a case in that
-  test. fmt calls no method of a value it reaches through a field that is
+  test. reference.PartyState and reference.PrekeyRecords, and the records
+  behind them (identityRecord, prekeyRecords and epochRecord), have it on
+  the value receiver instead, so that a copy held by value prints its name
+  too; they hold no lock, and the two exported types keep their keys two
+  pointers away, behind identityHolder and prekeyRecordHolder. The records
+  behind those holders keep their private material inline, so %w, or %p
+  of a record held by value, prints it from inside the package.
+  fmt calls no method of a value it reaches through a field that is
   not exported of a caller's struct: it prints the value's fields, and
   follows a pointer there once for a verb that does not apply to a
   pointer, such as %s, %q or %t. So each of these types keeps every secret it
@@ -355,6 +368,7 @@ runs the short suite under the retained encoding/json v1 implementation:
     (cd conformance && go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...)
     go test -run '^$' -bench . -benchtime 1x ./...
     (cd conformance && go test -run '^$' -bench . -benchtime 1x ./...)
+    go test ./record -run '^$' -fuzz '^FuzzDriverInbandFrames$' -fuzztime 20s -fuzzminimizetime 1x
     go test ./record -run '^$' -fuzz '^FuzzLinkHostilePeer$' -fuzztime 20s -fuzzminimizetime 1x
     GOEXPERIMENT=nojsonv2 go test -short -count=1 -timeout 30m ./...
 
