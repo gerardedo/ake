@@ -2236,7 +2236,16 @@ func (n *linkSim) receive(e *simEnd, frame []byte) LinkOutput {
 	// probes has ended. The one other thing that can stand in the way
 	// is the limit on echoes, which a strict simulation decides by its
 	// own count (echoRoom); any other takes the word of Probe for it.
-	if errors.Is(out.Dropped, ErrNoChannel) && !e.l.noUnknownTagProbe && before.Up && !before.Probing && !before.Confirming &&
+	// ErrNoChannel alone does not make a tag unknown: a record of a Link's
+	// own types that opens on a replaced channel kept for receiving, and an
+	// in-band offer whose channel was replaced while its answer was signed,
+	// are dropped with it too, under a tag the Link held, and start nothing.
+	unknownTag := false
+	if errors.Is(out.Dropped, ErrNoChannel) && len(frame) >= ChannelTagSize {
+		tag := ChannelTag(frame[:ChannelTagSize])
+		withLock(e.l, func() { unknownTag = tag != before.Tag && !e.l.tagHeld(tag) })
+	}
+	if unknownTag && !e.l.noUnknownTagProbe && before.Up && !before.Probing && !before.Confirming &&
 		!before.Attempt && !n.now.Before(before.ProbeAfter) && !after.Probing {
 		if n.strict {
 			if e.echoRoom(after, true) {

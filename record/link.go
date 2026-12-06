@@ -178,8 +178,11 @@ const (
 // ErrNoChannel reports a frame, a Seal or a rekey step for a channel this
 // Link does not hold. From Seal it means there is no channel to seal on:
 // keep the plaintext and seal it when a LinkUp event comes. In
-// LinkOutput.Dropped it means the frame's tag names nothing held: drop the
-// frame. It matches no other error of this package.
+// LinkOutput.Dropped it means the frame is for no channel that takes it: its
+// tag names nothing held, or it is a record of a Link's own types that
+// opened on a replaced channel kept for receiving, or an in-band offer whose
+// channel was replaced while its answer was signed. Drop the frame. Only the
+// first starts a probe. It matches no other error of this package.
 var ErrNoChannel = errors.New("ake/record: link holds no such channel")
 
 // ErrLinkState reports a step the Link refuses for now. From StartChannel,
