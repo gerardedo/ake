@@ -145,7 +145,7 @@ with either setting. The SPEC line references in the scope text identify
 the file with SHA-256
 
 ```text
-d54f853e32b74321f07e538a622791cdf5f88a970c2812a8de7ef62e3143f8b6
+28952919827cde9754eeb2c7d94e8c249d332f476ef67bea4305cd6ce2015327
 ```
 
 ### Exhaustive graphs

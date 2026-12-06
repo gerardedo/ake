@@ -157,6 +157,9 @@ func copiesSHA384Leaves(t *testing.T) (int, bool) {
 // The SHA-384 call may retain a build-dependent number of copies of its
 // input. Measure it on this build as the control for the pad-erasure tests.
 func TestSHA384LastBlockControl(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	for range 20 {
@@ -244,6 +247,9 @@ func requireNoPadOrInnerHashOnTheDeadStack(t *testing.T, name string, key []byte
 // which with the outer pad the message key and the next chain key follow.
 // What sha512.Sum384 leaves of the second HMAC's inner hash stays.
 func TestRatchetStepLeavesNoPadOfTheChainKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	var chain [32]byte
 	if _, err := rand.Read(chain[:]); err != nil {
 		t.Fatal(err)
@@ -287,6 +293,9 @@ func scanDeadStack(t *testing.T, run func()) (dump []byte, planted bool) {
 // Channel, one of three scans finds the value planted below it. The garbage
 // collector is off, so that the stack is not moved or shrunk during a scan.
 func TestSealAndOpenLeaveNoRatchetKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	names := []string{"the message key", "the next chain key", "the chain key they were derived from", "the inner pad of that chain key", "the outer pad of that chain key"}
 	for _, strict := range []bool{false, true} {
@@ -355,6 +364,9 @@ func TestSealAndOpenLeaveNoRatchetKeyOnTheDeadStack(t *testing.T) {
 // and not refusalMAC, whose copy of the code into a new slice reuses part
 // of the same stack.
 func TestRefusalLeavesNoPadOfTheRefusalKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		t.Fatal(err)
@@ -375,6 +387,9 @@ func TestRefusalLeavesNoPadOfTheRefusalKeyOnTheDeadStack(t *testing.T) {
 // of the scans finds it. The garbage collector is off, so that the stack is
 // not moved or shrunk during a scan.
 func TestRefusalMACLeavesNoMidstateOfTheRefusalKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	key := randomSecret(t)
@@ -422,6 +437,9 @@ func TestRefusalMACLeavesNoMidstateOfTheRefusalKeyOnTheDeadStack(t *testing.T) {
 // the stack below its caller after it returns; what sha512.Sum384 leaves of
 // an inner hash stays.
 func TestRekeyCombinerLeavesNoPadOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	q, h, binding := randomSecret(t), randomSecret(t), randomDigest(t)
 	tr := referenceCombiner(&q, &h, binding, 1)
 	run := func(q, h *[32]byte) {

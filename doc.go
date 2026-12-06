@@ -670,7 +670,9 @@
 // loses the take of the one-time prekey and of one whose context ends
 // during the lookup, on amd64 and on 386, and find there no 8 bytes in a
 // row of the signed prekey scalar, either signing seed or the independent
-// identity X25519 scalar.
+// identity X25519 scalar. The scans run with asynchronous preemption off,
+// which would otherwise write the registers of the scanning goroutine into
+// the bytes they read; what registers hold after a call is outside them.
 //
 // # Error handling
 //

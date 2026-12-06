@@ -887,6 +887,9 @@ func syntheticReconstructionControl(t *testing.T) {
 }
 
 func TestRekeyRootReconstructionFromDeadStackDump(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	runs := 3
 	if testing.Short() || runtime.GOARCH == "386" {
 		runs = 1

@@ -104,6 +104,9 @@ func (s *deadStackTally) check(t *testing.T) {
 // same export, which the test takes after the scan. The garbage collector is
 // off, so that the stack is not moved or shrunk during a scan.
 func TestNewChannelLeavesNoRecordRootOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	tally := newDeadStackTally()
@@ -145,6 +148,9 @@ func TestNewChannelLeavesNoRecordRootOnTheDeadStack(t *testing.T) {
 // call returns. The garbage collector is off, so that the stack is not
 // moved or shrunk during a scan.
 func TestLinkSetupLeavesNoLinkRootOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	tally := newDeadStackTally()
@@ -205,6 +211,9 @@ func TestLinkSetupLeavesNoLinkRootOnTheDeadStack(t *testing.T) {
 // overwrites the same arrays and would hide a clear that is missing. So this
 // test holds the clears, and not what the public pass adds.
 func TestExpansionPassLeavesNoPadOfItsKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	key := randomSecret(t)
 	info, err := ake.BuildAAD([]byte(linkSaltedRootLabel), []byte("the test's salt"))
@@ -230,6 +239,9 @@ func TestExpansionPassLeavesNoPadOfItsKeyOnTheDeadStack(t *testing.T) {
 // garbage collector is off, so that the stack is not moved or shrunk during
 // a scan.
 func TestExpansionLeavesNoInnerHashOfItsKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	key := randomSecret(t)
@@ -275,6 +287,9 @@ func TestExpansionLeavesNoInnerHashOfItsKeyOnTheDeadStack(t *testing.T) {
 // inputs as SPEC.md section 11 writes them. The garbage collector is off,
 // so that the stack is not moved or shrunk during a scan.
 func TestRekeyLeavesNoEpochRootOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	tally := newDeadStackTally()
@@ -422,6 +437,9 @@ func TestRekeyLeavesNoEpochRootOnTheDeadStack(t *testing.T) {
 // TestRekeyLeavesNoEpochRootOnTheDeadStack. The garbage collector is off, so
 // that the stack is not moved or shrunk during a scan.
 func TestInbandRekeyLeavesNoEpochRootOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	tally := newDeadStackTally()

@@ -1891,9 +1891,9 @@
 // copies its public code. Seal and Open clear their caller-owned message and
 // next-chain keys after use or transfer. The dead-stack tests find no copy
 // of either output, the source chain key or either pad of that key below the
-// caller of Seal or Open on amd64 and 386. The package does not use the
-// experimental runtime/secret. What the package's tests find, here and in
-// the paragraphs below, holds for a build with the compiler's
+// caller of Seal or Open on amd64 and 386. The package does not use
+// runtime/secret while it is experimental. What the package's tests find,
+// here and in the paragraphs below, holds for a build with the compiler's
 // optimizations and inlining on, as go build and go test make it; a build
 // with either off can keep more copies of these secrets, and the tests that
 // find them skip such a build.
@@ -1929,7 +1929,10 @@
 // snapshots. A match identifies those bytes in that build. The search
 // supplies no estimate of how many secret bits remain unknown. These
 // stack and heap searches are lower bounds on what a particular optimized
-// build can retain.
+// build can retain. The stack searches run with asynchronous preemption
+// off, which would otherwise write the registers of the scanning goroutine
+// into the bytes they read; what registers hold after a call is outside
+// them.
 //
 // The package erases the keys it holds. Each Seal and each Open makes an
 // AES-256 cipher under the record's message key, and the key schedule of

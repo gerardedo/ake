@@ -419,6 +419,9 @@ func TestRekeyResidueSurvey(t *testing.T) {
 		t.Log("AKE_SCAN_RUNS unset: no survey")
 		return
 	}
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	all := runs <= residueSurveyAllCalls

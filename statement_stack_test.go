@@ -33,6 +33,9 @@ func statementDeadStackContains(dump, value []byte) bool {
 // XMSS. It searches selected stack bytes after the callback returns, not all
 // process memory, and remains a best-effort optimized-build regression.
 func TestStatementUpdateLeavesNoNextStateOrWitnessOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	skipUnlessOptimized(t)
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	_, provisioning, _, key, backend := prepareStatementFixture(t)

@@ -217,6 +217,9 @@ func (s *cancellingStore) TakeAndTombstone(context.Context, OneTimePreKeyID, One
 // scans finds the value planted below it. The garbage collector is off, so
 // that the stack is not moved or shrunk during a scan.
 func TestAcceptThatRefusesLeavesNoPrivateKeyOnTheDeadStack(t *testing.T) {
+	if ranInCopyWithoutAsyncPreemption(t) {
+		return
+	}
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	refusals := []string{
 		"an Accept of a message with another application info",

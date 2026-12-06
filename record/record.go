@@ -1060,9 +1060,9 @@ const hmacLabelBlock = sha512.BlockSize
 // Their presence depends on the Go build and architecture.
 // Secret callers run this same non-inlined function once more under a public
 // key, so that public computation occupies the frame last. The package does
-// not use the experimental runtime/secret, which on linux/amd64 and
-// linux/arm64 erases the stack of a function run inside it (see the package
-// documentation, "Roles, IVs and labels").
+// not use runtime/secret while it is experimental; on linux/amd64 and
+// linux/arm64, runtime/secret erases the stack of a function run inside it
+// (see the package documentation, "Roles, IVs and labels").
 // TestRatchetStepMatchesHMACReference and TestHMACOfALabelIsHMACAsDefined
 // pin it to crypto/hmac and to HMAC as RFC 2104 defines it. A longer label
 // is a fault of the package and panics.

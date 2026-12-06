@@ -5353,9 +5353,15 @@ Qualifications:
   overwrites it with a public computation before return. These stack and heap
   searches are lower bounds on what a particular optimized build can retain,
   and the public overwrite is measured best-effort erasure, not a guarantee
-  made by the Go language or compiler. The package does not use the experimental
-  `runtime/secret`. "Erased and irrecoverable" depends on the process and
-  storage environment as well as this package's `Zero` calls.
+  made by the Go language or compiler. The stack searches run with
+  asynchronous preemption off (`GODEBUG=asyncpreemptoff=1`): a preemption
+  during a search saves the goroutine's registers, on 386 in a frame on its
+  stack inside the searched bytes, and the search would find there what a
+  register still held after the call it searches below. What registers hold
+  after a call is outside the searches. The package does not use
+  `runtime/secret` while it is experimental. "Erased and irrecoverable"
+  depends on the process and storage environment as well as this package's
+  `Zero` calls.
 - Without an in-band signer there is no automatic post-compromise ratchet, and
   with one there is no per-message DH ratchet. Record rekey recovers only when
   the carried rekey secret or the rekey input remains pseudorandom conditioned
