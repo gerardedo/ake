@@ -1,5 +1,9 @@
 # ake
 
+[![Go Reference](https://pkg.go.dev/badge/edo.dev/ake.svg)](https://pkg.go.dev/edo.dev/ake)
+[![CI](https://github.com/gerardedo/ake/actions/workflows/ci.yml/badge.svg)](https://github.com/gerardedo/ake/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
 Hybrid post-quantum asynchronous key exchange for Go.
 
 ```
